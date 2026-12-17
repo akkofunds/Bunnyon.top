@@ -24,9 +24,12 @@
   <button id="stop" type="button">Stop / reset</button>
   <p id="status" role="status" aria-live="polite">Ready to pair.</p>
   <button id="local-control" type="button" hidden>Enable mouse and keyboard</button>
-  <button id="take-control" type="button" hidden>Take control</button>
-  <p id="control-note" role="status" aria-live="polite"></p>
   <div id="video-panel" tabindex="0" aria-label="PC video">
+    <div id="viewer-tools">
+      <button id="take-control" type="button" hidden disabled>Take control</button>
+      <button id="fullscreen" type="button" hidden aria-pressed="false">Fullscreen</button>
+    </div>
+    <p id="control-note" role="status" aria-live="polite"></p>
     <video id="screen" controls autoplay muted playsinline hidden></video>
   </div>
   <button id="play" type="button" hidden>Play video</button>
