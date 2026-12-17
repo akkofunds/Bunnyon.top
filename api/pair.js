@@ -1,113 +1,135 @@
-import {createHash, randomBytes, randomInt} from 'node:crypto';
-import {isIP} from 'node:net';
+import {createHash, randomBytes, randomInt} from "node:crypto";
+import {isIP} from "node:net";
 
-const ROOM_TTL=180;
-const codePattern=/^[0-9]{6}$/;
-const tokenPattern=/^[a-f0-9]{64}$/;
-const digest=s=>createHash('sha256').update(s).digest('hex');
-const token=()=>randomBytes(32).toString('hex');
-
-export const TRANSITION=`
-local request = ARGV[1]
-local room = KEYS[1]
-local function limited(key, limit, seconds)
-  local count = redis.call('INCR', key)
-  if count == 1 then redis.call('EXPIRE', key, seconds) end
-  return count > limit
-end
-if request == 'create' or request == 'join' then
-  if limited(KEYS[2], tonumber(ARGV[4]), 60) then return {'rate'} end
-  if limited(KEYS[3], tonumber(ARGV[5]), 60) then return {'rate'} end
-else
-  if limited(KEYS[2], 160, 60) then return {'rate'} end
-end
-if request == 'create' then
-  if redis.call('EXISTS', room) == 1 then return {'collision'} end
-  redis.call('HSET', room, 'host', ARGV[2], 'offer', ARGV[3])
-  redis.call('EXPIRE', room, 180)
-  return {'created'}
-end
-if request == 'join' then
-  if redis.call('EXISTS', room) == 0 or redis.call('HEXISTS', room, 'viewer') == 1 then return {'invalid'} end
-  redis.call('HSET', room, 'viewer', ARGV[2])
-  return {'waiting'}
-end
-local host = redis.call('HGET', room, 'host') == ARGV[2]
-local viewer = redis.call('HGET', room, 'viewer') == ARGV[2]
-if request == 'hostState' and host then
-  local answer=redis.call('HGET', room, 'answer')
-  if answer then return {'answered', answer} end
-  if redis.call('HEXISTS', room, 'approved') == 1 then return {'approved'} end
-  if redis.call('HEXISTS', room, 'viewer') == 1 then return {'requested'} end
-  return {'waiting'}
-elseif request == 'approve' and host and redis.call('HEXISTS', room, 'viewer') == 1 then
-  redis.call('HSET', room, 'approved', '1')
-  return {'approved'}
-elseif request == 'viewerState' and viewer then
-  if redis.call('HEXISTS', room, 'approved') == 0 then return {'waiting'} end
-  return {'approved', redis.call('HGET', room, 'offer')}
-elseif request == 'answer' and viewer and redis.call('HEXISTS', room, 'approved') == 1 then
-  if redis.call('HSETNX', room, 'answer', ARGV[3]) == 0 then return {'invalid'} end
-  return {'answered'}
-elseif request == 'close' and host then
-  redis.call('DEL', room)
-  return {'closed'}
-end
-return {'invalid'}
-`;
+const TTL=180;
+const PIN=/^\d{6}$/;
+const SECRET=/^[a-f0-9]{64}$/;
+const digest=x=>createHash("sha256").update(x).digest("hex");
+const token=()=>randomBytes(32).toString("hex");
+const actions=["create","join","hostState","approve","viewerState","answer","close"];
 
 function videoOnly(s){
-  if(typeof s!=='string'||s.length>24000||!s.startsWith('v=0'))return false;
-  const media=s.split(/\r?\n/).filter(l=>l.startsWith('m='));
-  return media.length===1&&media[0].startsWith('m=video ');
+  if(typeof s!=="string"||s.length>24000||!s.startsWith("v=0"))return false;
+  const media=s.split(/\r?\n/).filter(l=>l.startsWith("m="));
+  return media.length===1&&media[0].startsWith("m=video ");
 }
-function backend(){
-  const url=process.env.KV_REST_API_URL||process.env.UPSTASH_REDIS_REST_URL;
-  const secret=process.env.KV_REST_API_TOKEN||process.env.UPSTASH_REDIS_REST_TOKEN;
-  if(!url||!secret) return null;
-  const endpoint=new URL(url);
-  if(endpoint.protocol!=='https:')throw new Error('Invalid storage config');
-  return async function redis(args){
-    const result=await fetch(endpoint,{method:'POST',headers:{Authorization:'Bearer '+secret,'Content-Type':'application/json'},body:JSON.stringify(args),signal:AbortSignal.timeout(5000),redirect:'error'});
-    if(!result.ok) throw new Error('Storage request failed');
-    const data=await result.json();
-    if(!Array.isArray(data.result)||typeof data.result[0]!=='string') throw new Error('Invalid storage reply');
-    return data.result;
-  };
+
+async function runtimeData(){
+  const {getCache}=await import("@vercel/functions");
+  return getCache({namespace:"bunny-pairing-v2"});
 }
-export function buildHandler({getBackend=backend}={}){
+
+export function buildHandler({getStore=runtimeData,now=Date.now,newToken=token,pickPin=()=>String(randomInt(1000000)).padStart(6,"0")}={}){
   return async function handler(req,res){
-    res.setHeader('Cache-Control','no-store');
+    res.setHeader("Cache-Control","no-store");
     const send=(status,data)=>res.status(status).json(data);
-    if(req.method!=='POST') return send(405,{error:'Use POST.'});
-    if(req.headers.origin!=='https://'+req.headers.host||!/^application\/json(?:;|$)/i.test(req.headers['content-type']??'')) return send(403,{error:'Use the pairing page directly.'});
+    const invalid=()=>send(404,{error:"That pairing expired or changed. Start again on the PC."});
+    if(req.method!=="POST")return send(405,{error:"Use POST."});
+    const host=req.headers.host;
+    if(!host||req.headers.origin!=="https://"+host||!/^application\/json(?:;|$)/i.test(req.headers["content-type"]??""))
+      return send(403,{error:"Use the pairing page directly."});
     let body=req.body;
-    if(typeof body==='string'){
-      if(body.length>30000)return send(413,{error:'Connection data was too large.'});
-      try{body=JSON.parse(body);}catch{return send(400,{error:'Invalid pairing request.'});}
+    if(typeof body==="string"){
+      if(body.length>30000)return send(413,{error:"Connection data was too large."});
+      try{body=JSON.parse(body);}catch{return send(400,{error:"Invalid pairing request."});}
     }
-    const {action,code,token:access,sdp}=body??{};
-    if(!['create','join','hostState','approve','viewerState','answer','close'].includes(action))return send(400,{error:'Invalid pairing request.'});
-    if(action!=='create'&&!codePattern.test(typeof code==='string'?code:''))return send(400,{error:'Enter exactly six digits.'});
-    if(!['create','join'].includes(action)&&!tokenPattern.test(typeof access==='string'?access:''))return send(403,{error:'Start pairing again.'});
-    if(['create','answer'].includes(action)&&!videoOnly(sdp))return send(400,{error:'Only one video track is supported.'});
+    const {action,code,token:credential,sdp,requestId}=body??{};
+    if(!actions.includes(action))return send(400,{error:"Invalid pairing request."});
+    if(action!=="create"&&!(typeof code==="string"&&PIN.test(code)))return send(400,{error:"Enter exactly six digits."});
+    if(!["create","join"].includes(action)&&!(typeof credential==="string"&&SECRET.test(credential)))return send(403,{error:"Start pairing again."});
+    if(["create","answer"].includes(action)&&!videoOnly(sdp))return send(400,{error:"Only one video track is supported."});
+    if(action==="approve"&&!(typeof requestId==="string"&&SECRET.test(requestId)))return send(400,{error:"Wait for your iPad to request access."});
     try{
-      const redis=getBackend();
-      if(!redis)return send(503,{error:'Pairing storage is not connected to Vercel yet.'});
-      const forwarded=String(req.headers['x-vercel-forwarded-for']??'').split(',')[0].trim();
-      const ip=isIP(forwarded)?forwarded:'unknown';
-      const prefix='bunny:pin:v1:'+digest(req.headers.host).slice(0,24);
-      const rate=action==='join'?['join','10','100']:action==='create'?['create','5','40']:['poll','0','0'];
-      const key=['create','join'].includes(action)?token():access;
-      const run=num=>redis(['EVAL',TRANSITION,'3',prefix+':room:'+num,prefix+':'+rate[0]+':ip:'+digest(ip),prefix+':'+rate[0]+':all',action,digest(key),sdp??'',rate[1],rate[2]]);
-      const num=action==='create'?String(randomInt(1000000)).padStart(6,'0'):code;
-      const [state,value]=await run(num);
-      if(state==='rate')return send(429,{error:'Too many attempts. Wait a minute and try again.'});
-      if(state==='collision')return send(409,{error:'Could not reserve a code. Try again.'});
-      if(state==='invalid')return send(404,{error:'That code expired or is already in use. Start again on the PC.'});
-      if(action==='create'||action==='join')return send(200,{state,code:num,token:key,ttl:ROOM_TTL});
-      return send(200,value?{state,sdp:value}:{state});
-    }catch{return send(503,{error:'Pairing is temporarily unavailable. Try again shortly.'});}
+      const cache=await getStore();
+      const prefix=digest(host).slice(0,24)+":";
+      const get=async key=>await cache.get(prefix+key);
+      const put=(key,data,seconds)=>cache.set(prefix+key,data,{ttl:Math.max(1,seconds)});
+      const unexpired=row=>row&&Number.isFinite(row.until)&&row.until>now();
+      const seconds=until=>Math.max(1,Math.ceil((until-now())/1000));
+      const ipHeader=String(req.headers["x-vercel-forwarded-for"]??"").split(",")[0].trim();
+      const ip=isIP(ipHeader)?ipHeader:"unknown";
+      // Cache counters are best-effort. They do not authorize a viewer: only the
+      // host's unguessable credential and explicit approval grant offer access.
+      if(action==="create"||action==="join"){
+        const window=Math.floor(now()/60000);
+        const limiter="rate:"+action+":"+window+":";
+        const keys=[limiter+digest(ip),limiter+"all"];
+        const counts=await Promise.all(keys.map(get));
+        const limits=action==="join"?[10,100]:[5,40];
+        if(counts.some((count,i)=>(Number(count?.count)||0)>=limits[i]))
+          return send(429,{error:"Too many attempts. Wait a minute and try again."});
+        await Promise.all(keys.map((key,i)=>put(key,{count:(Number(counts[i]?.count)||0)+1},65)));
+      }
+      if(action==="create"){
+        let pin;
+        for(let trial=0;trial<6;trial++){
+          const candidate=pickPin();
+          if(!unexpired(await get("pin:"+candidate))){pin=candidate;break;}
+        }
+        if(!pin)return send(409,{error:"Could not reserve a code. Try again."});
+        const secret=newToken(), id=digest(secret), until=now()+TTL*1000;
+        await put("host:"+id,{code:pin,offer:sdp,until},TTL);
+        await put("pin:"+pin,{id,until},TTL);
+        const saved=await get("pin:"+pin);
+        if(saved?.id!==id)return send(409,{error:"Could not reserve a code. Try again."});
+        return send(200,{state:"created",code:pin,token:secret,ttl:TTL});
+      }
+      const room=await get("pin:"+code);
+      if(!unexpired(room))return invalid();
+      const roomId=room.id;
+      const roomKey="host:"+roomId;
+      const stored=await get(roomKey);
+      if(!unexpired(stored)||stored.code!==code||stored.closed)return invalid();
+      const remaining=seconds(stored.until);
+      const meta=s=>s+":"+roomId;
+      const approval=async()=>await get(meta("approved"));
+      if(action==="join"){
+        if(await approval())return invalid();
+        const prior=await get(meta("request"));
+        if(prior)return invalid();
+        const secret=newToken(), viewer=digest(secret);
+        await put("viewer:"+viewer,{roomId,until:stored.until},remaining);
+        await put(meta("request"),{viewer},remaining);
+        return send(200,{state:"waiting",code,token:secret,ttl:remaining});
+      }
+      const identity=digest(credential);
+      if(action==="hostState"||action==="approve"||action==="close"){
+        if(identity!==roomId)return invalid();
+        if(action==="close"){
+          await put(roomKey,{code,until:stored.until,closed:true},remaining);
+          return send(200,{state:"closed"});
+        }
+        const selected=await approval();
+        if(action==="hostState"){
+          if(selected){
+            const answer=await get(meta("answer")+":"+selected.viewer);
+            return send(200,answer?{state:"answered",sdp:answer.sdp}:{state:"approved"});
+          }
+          const latest=await get(meta("request"));
+          return send(200,latest?{state:"requested",requestId:latest.viewer}:{state:"waiting"});
+        }
+        if(selected)return selected.viewer===requestId?send(200,{state:"approved"}):invalid();
+        const viewer=await get("viewer:"+requestId);
+        const latest=await get(meta("request"));
+        if(!unexpired(viewer)||viewer.roomId!==roomId||latest?.viewer!==requestId)return invalid();
+        await put(meta("approved"),{viewer:requestId},remaining);
+        return send(200,{state:"approved"});
+      }
+      const viewer=await get("viewer:"+identity);
+      if(!unexpired(viewer)||viewer.roomId!==roomId)return invalid();
+      const selected=await approval();
+      if(action==="viewerState"&&!selected)return send(200,{state:"waiting"});
+      if(selected?.viewer!==identity)return invalid();
+      if(action==="viewerState")return send(200,{state:"approved",sdp:stored.offer});
+      const answerKey=meta("answer")+":"+identity;
+      const prev=await get(answerKey);
+      if(prev&&prev.sdp!==sdp)return invalid();
+      if(!prev)await put(answerKey,{sdp},remaining);
+      return send(200,{state:"answered"});
+    }catch{
+      return send(503,{error:"Pairing is temporarily unavailable. Try again shortly."});
+    }
   };
 }
+
 export default buildHandler();
