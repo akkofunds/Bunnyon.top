@@ -1,22 +1,28 @@
-const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
-let current = null, session=null, epoch = 0, rateTimer = 0;
+const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
+let current = null, session=null, epoch = 0, rateTimer = 0, videoTimer=0;
 const say = s => { ui.status.textContent = s; };
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
 async function signal(action, details={}){
   const response=await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...details}),cache:"no-store",signal:AbortSignal.timeout(8000)});
   const data=await response.json().catch(()=>({}));
-  if(!response.ok) throw new Error(data.error||"Pairing is unavailable. Try again shortly.");
+  if(!response.ok){
+    const error=new Error(data.error||"Pairing is unavailable. Try again shortly.");
+    error.status=response.status;
+    throw error;
+  }
   return data;
 }
 function reset(){
   epoch++;
   clearInterval(rateTimer);
+  clearTimeout(videoTimer);
   const old=current, pair=session;
   current=null; session=null;
   if(old){old.pc.close();for(const track of old.display?.getTracks()??[])track.stop();}
   if(pair?.role==="host")void signal("close",{code:pair.code,token:pair.token}).catch(()=>{});
   ui.screen.srcObject=null;
   ui.screen.hidden=true;
+  ui.play.hidden=true;
   ui.code.textContent="";
   ui['code-panel'].hidden=true;
   ui.finish.hidden=true;
@@ -26,7 +32,7 @@ function reset(){
 }
 function config() {
   const url = ui["turn-url"].value.trim();
-  const iceServers = [{urls: "stun:stun.l.google.com:19302"}];
+  const iceServers = [{urls: ["stun:stun.l.google.com:19302","stun:stun.cloudflare.com:3478"]}];
   if (url) {
     const user = ui["turn-user"].value;
     const pass = ui["turn-pass"].value;
@@ -43,8 +49,11 @@ function create(role, cfg, display) {
   current = state;
   pc.addEventListener("connectionstatechange", () => {
     if (current !== state) return;
-    if (pc.connectionState === "connected") say("Connected. Video only.");
-    if (pc.connectionState === "failed") say("Connection failed. Try an approved TURN relay on both devices.");
+    if (pc.connectionState === "connected") {
+      clearTimeout(videoTimer);
+      say(role==="host"?"Video connected. Video only.":"Video connected. If it is paused, tap Play.");
+    }
+    if (pc.connectionState === "failed") say("Approved, but the video connection failed. Try both devices on the same Wi-Fi.");
     if (pc.connectionState === "disconnected") say("Connection interrupted.");
   });
   if (display) {
@@ -57,7 +66,10 @@ function create(role, cfg, display) {
       if (current !== state || event.track.kind !== "video") return;
       ui.screen.srcObject = event.streams[0] ?? new MediaStream([event.track]);
       ui.screen.hidden = false;
-      ui.screen.play().catch(() => {});
+      ui.screen.scrollIntoView({block:"nearest"});
+      ui.screen.play().catch(() => {
+        if(current===state){ui.play.hidden=false;say("Tap Play video on the iPad.");}
+      });
       let previous;
       rateTimer = setInterval(async () => {
         if (current !== state || pc.connectionState !== "connected") return;
@@ -77,20 +89,36 @@ function create(role, cfg, display) {
   return pc;
 }
 function iceComplete(pc) {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    function done(err) {
+  return new Promise((resolve,reject)=>{
+    function finish(){
       clearTimeout(timer);
-      pc.removeEventListener("icegatheringstatechange", check);
-      if (err) reject(err); else resolve();
+      pc.removeEventListener("icegatheringstatechange",check);
+      if(!/^a=candidate:/m.test(pc.localDescription?.sdp??"")){
+        reject(new Error("No video network route found. Try both devices on the same Wi-Fi."));
+      }else resolve();
     }
-    function check() { if (pc.iceGatheringState === "complete") done(); }
-    const timer = setTimeout(() => done(new Error("Could not finish gathering a connection. Check your network or relay.")), 15000);
-    pc.addEventListener("icegatheringstatechange", check);
+    function check(){if(pc.iceGatheringState==="complete")finish();}
+    const timer=setTimeout(finish,15000);
+    pc.addEventListener("icegatheringstatechange",check);
     check();
   });
 }
-
+function watchVideo(pc){
+  clearTimeout(videoTimer);
+  videoTimer=setTimeout(()=>{
+    if(pc===current?.pc && pc.connectionState!=="connected"){
+      say("Approved, but video couldn't connect. Try both devices on the same Wi-Fi.");
+    }
+  },18000);
+}
+function showApproved(pair){
+  if(session!==pair)return;
+  pair.approved=true;
+  pair.approving=false;
+  ui.finish.hidden=true;
+  ui["code-panel"].hidden=true;
+  say("Viewer approved. Waiting for the iPad…");
+}
 function still(id){return epoch===id;}
 async function pairingState(role,pair,id,handle){
   const deadline=Date.now()+pair.ttl*1000;
@@ -125,17 +153,19 @@ async function start(role){
       ui['code-panel'].hidden=false;
       say("Enter the code on your iPad.");
       await pairingState(role,pair,id,async result=>{
-        if(result.state==="requested"&&!pair.approved){
+        if(result.state==="requested"&&!pair.approved&&!pair.approving){
+          const changed=pair.requestId!==result.requestId;
           pair.requestId=result.requestId;
           ui.finish.hidden=false;
-          say("A viewer wants to connect. Allow it only if you just entered the code.");
+          if(changed||!pair.approvalError) say("A viewer wants to connect. Allow it only if you just entered the code.");
         }
+        if((result.state==="approved"||result.state==="answered")&&!pair.approved)showApproved(pair);
         if(result.state!=="answered")return false;
         await pc.setRemoteDescription({type:"answer",sdp:result.sdp});
         if(still(id)){
           ui['code-panel'].hidden=true;
           ui.finish.hidden=true;
-          if(pc.connectionState!=="connected")say("Connecting to the iPad…");
+          if(pc.connectionState!=="connected"){say("Approved. Connecting video to the iPad…");watchVideo(pc);}
           void signal("close",{code:pair.code,token:pair.token}).catch(()=>{});
         }
         return true;
@@ -157,6 +187,7 @@ async function start(role){
         await iceComplete(pc);
         if(!still(id))return true;
         await signal("answer",{code:pair.code,token:pair.token,sdp:pc.localDescription.sdp});
+        if(still(id)&&pc.connectionState!=="connected")watchVideo(pc);
         return true;
       });
     }
@@ -170,16 +201,30 @@ ui.watch.addEventListener("click",()=>void start("watch"));
 ui.pin.addEventListener("keydown",e=>{if(e.key==="Enter")void start("watch");});
 ui.finish.addEventListener("click",async()=>{
   const pair=session;
-  if(pair?.role!=="host"||pair.approved||!pair.requestId)return;
+  if(pair?.role!=="host"||pair.approved||pair.approving||!pair.requestId)return;
+  const requestId=pair.requestId;
+  pair.approving=true;
+  pair.approvalError=false;
   ui.finish.disabled=true;
+  say("Approving viewer…");
   try{
-    await signal("approve",{code:pair.code,token:pair.token,requestId:pair.requestId});
-    if(session!==pair)return;
-    pair.approved=true;
-    ui.finish.hidden=true;
-    ui['code-panel'].hidden=true;
-    say("Viewer approved. Connecting…");
-  }catch(e){if(session===pair){ui.finish.disabled=false;say(e.message||"Could not approve the viewer.");}}
+    for(let i=0;i<2;i++){
+      try{await signal("approve",{code:pair.code,token:pair.token,requestId});break;}
+      catch(e){
+        if(i>0||(e.status&&e.status<500)||session!==pair||pair.approved)throw e;
+        await sleep(500);
+      }
+    }
+    if(!pair.approved)showApproved(pair);
+  }catch(e){
+    if(session===pair&&!pair.approved){
+      pair.approving=false;
+      pair.approvalError=true;
+      ui.finish.disabled=false;
+      say(e.status===404?"Approval expired. Stop and get a fresh code.":(e.message||"Could not approve. Try Allow again."));
+    }
+  }
 });
+ui.play.addEventListener("click",()=>{ui.screen.play().then(()=>{ui.play.hidden=true;}).catch(()=>say("Safari couldn’t start the video. Try the play button on the video."));});
 ui.stop.addEventListener("click",reset);
 window.addEventListener("pagehide",()=>{reset();ui["turn-pass"].value="";});
