@@ -10,7 +10,7 @@ function setup(){
     if(!nodes.has(id)){
       const handlers={};
       const classes=new Set();
-      nodes.set(id,{hidden:id!=="screen",disabled:id==="take-control",textContent:"",handlers,addEventListener(k,fn){handlers[k]=fn;},focus(){},contains(n){return n===this;},videoWidth:1920,videoHeight:1080,
+      nodes.set(id,{hidden:id==="local-control",disabled:id==="take-control",textContent:"",handlers,addEventListener(k,fn){handlers[k]=fn;},focus(){},contains(n){return n===this;},videoWidth:1920,videoHeight:1080,
         getBoundingClientRect(){return {left:0,top:0,width:1920,height:1080};},
         classList:{contains:c=>classes.has(c),add:c=>classes.add(c),remove:c=>classes.delete(c)},setAttribute(){}});
 
@@ -51,7 +51,7 @@ test("only local enable opens Take control; disable or disconnect turns it off",
   close();
   assert.match(get("control-note").textContent,/disconnected/);
   api.closeControls();
-  assert.equal(button.hidden,true);
+  assert.equal(button.disabled,true);
 });
 
 test("fullscreen fallback keeps control available and releases held input on exit",async()=>{
