@@ -1,0 +1,18 @@
+// Example for a dedicated two-device tailnet. This does not apply itself.
+// Replace all example addresses with the two devices' Tailscale IPs
+// (not their home Wi-Fi or public IPs). Don't commit the edited policy.
+{
+  "hosts": {
+    "approved-viewer-v4": "100.64.0.10",
+    "approved-viewer-v6": "fd7a:115c:a1e0::10",
+    "home-pc-v4": "100.64.0.20",
+    "home-pc-v6": "fd7a:115c:a1e0::20",
+  },
+  "grants": [
+    {
+      "src": ["approved-viewer-v4", "approved-viewer-v6"],
+      "dst": ["home-pc-v4", "home-pc-v6"],
+      "ip": ["tcp:443"],
+    },
+  ],
+}

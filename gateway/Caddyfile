@@ -1,0 +1,41 @@
+{
+    admin off
+    auto_https off
+}
+
+http://:8080 {
+    route {
+        # The only accepted host is this device's private Tailscale Serve name.
+        @wrong_host {
+            not host {$GATEWAY_HOST}
+        }
+        respond @wrong_host "Use this gateway's private Tailscale HTTPS hostname." 421
+
+        # JavaScript/WS inside the iframe runs in the Guacamole origin, not the
+        # viewer origin. No CORS or cross-origin request credentials are enabled.
+        @foreign_origin {
+            header Origin *
+            not header Origin https://{$GATEWAY_HOST}
+        }
+        respond @foreign_origin "Cross-origin request blocked." 403
+
+        # A separate CSP header intersects with all retained upstream policies.
+        # Defer it until after reverse_proxy rewrites upstream frame-ancestors.
+        header {
+            defer
+            +Content-Security-Policy "frame-ancestors 'self' {env.VIEWER_ORIGIN} {env.PREVIEW_ORIGIN}"
+        }
+        reverse_proxy guacamole:8080 {
+            # The only valid client-facing ingress is the private HTTPS Serve
+            # listener. The Caddy socket itself is HTTP and host-loopback only.
+            header_up X-Forwarded-Proto https
+            header_up X-Forwarded-Port 443
+            header_up -Tailscale-*
+            # Keep every non-framing CSP directive and any parallel CSP policy.
+            header_down Content-Security-Policy "(?i)(^|[;,][[:blank:]]*)frame-ancestors[[:blank:]]+[^;,]*" "$1"
+            header_down -X-Frame-Options
+            # WebSocket upgrade is native to Caddy; disable HTTP stream buffering.
+            flush_interval -1
+        }
+    }
+}

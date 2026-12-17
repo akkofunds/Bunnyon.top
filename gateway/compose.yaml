@@ -1,0 +1,125 @@
+name: private-pc-gateway
+
+services:
+  schema:
+    image: guacamole/guacamole:1.6.0
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 022
+        test -s /opt/guacamole/extensions/guacamole-auth-jdbc/postgresql/schema/001-create-schema.sql
+        cp /opt/guacamole/extensions/guacamole-auth-jdbc/postgresql/schema/001-create-schema.sql /schema/001-create-schema.sql.tmp
+        mv /schema/001-create-schema.sql.tmp /schema/001-create-schema.sql
+    volumes:
+      - schema:/schema
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      schema:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_DB: guacamole
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    secrets:
+      - postgres_password
+      - guacamole_db_password
+      - owner_salt
+      - owner_hash
+    volumes:
+      - database:/var/lib/postgresql/data
+      - schema:/schema:ro
+      - ./initialize-db.sh:/docker-entrypoint-initdb.d/10-pc-owner.sh:ro
+      - ./create-owner.sql:/init/create-owner.sql:ro
+    networks: [data]
+    healthcheck:
+      # Use TCP; the stock image's temporary initialization server is socket-only.
+      # Confirm all of the real schema/owner/role creation committed.
+      test:
+        - CMD-SHELL
+        - >-
+          test "$$(PGPASSWORD="$$(cat /run/secrets/postgres_password)"
+          psql -X -h 127.0.0.1 -U postgres -d guacamole -qAt
+          -c "SELECT ready
+          AND EXISTS(SELECT 1 FROM guacamole_entity WHERE name='pc-owner' AND type='USER')
+          AND NOT EXISTS(SELECT 1 FROM guacamole_entity WHERE name='guacadmin' AND type='USER')
+          FROM private_pc_bootstrap_complete" 2>/dev/null)" = t
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 12
+
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: info
+    networks:
+      data:
+      rdp:
+        gw_priority: 1
+
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      guacd:
+        condition: service_started
+    environment:
+      WEBAPP_CONTEXT: ROOT
+      GUACD_HOSTNAME: guacd
+      POSTGRESQL_HOSTNAME: db
+      POSTGRESQL_DATABASE: guacamole
+      POSTGRESQL_USER: guacamole_app
+      POSTGRESQL_PASSWORD_FILE: /run/secrets/guacamole_db_password
+      REMOTE_IP_VALVE_ENABLED: "true"
+      API_SESSION_TIMEOUT: "15"
+    secrets:
+      - guacamole_db_password
+    networks: [front, data]
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    depends_on:
+      guacamole:
+        condition: service_started
+    environment:
+      GATEWAY_HOST: "${GATEWAY_HOST:?Run Initialize-Gateway.ps1 first}"
+      VIEWER_ORIGIN: "${VIEWER_ORIGIN:?Run Initialize-Gateway.ps1 first}"
+      PREVIEW_ORIGIN: "${PREVIEW_ORIGIN:-}"
+    entrypoint: ["/bin/sh", "/run-private-pc-caddy.sh"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./run-caddy.sh:/run-private-pc-caddy.sh:ro
+    ports:
+      - "127.0.0.1:38480:8080/tcp"
+    networks: [front]
+
+networks:
+  front:
+  data:
+    internal: true
+  rdp:
+
+volumes:
+  database:
+  schema:
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  guacamole_db_password:
+    file: ./secrets/guacamole_db_password
+  owner_salt:
+    file: ./secrets/owner_salt
+  owner_hash:
+    file: ./secrets/owner_hash

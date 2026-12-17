@@ -1,0 +1,6 @@
+gateway/
+test/
+.env
+.env.*
+.vercel/
+*.local.hujson

@@ -1,0 +1,8 @@
+{
+  "name": "private-pc-viewer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test" }
+}
