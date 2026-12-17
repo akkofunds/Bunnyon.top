@@ -1,5 +1,5 @@
-import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls } from "./controls.js";
-const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
+import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls, showViewerControls } from "./controls.js";
+const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","fullscreen","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
 let current = null, session=null, epoch = 0, rateTimer = 0, videoTimer=0;
 const say = s => { ui.status.textContent = s; };
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
@@ -24,6 +24,7 @@ function reset(){
   if(pair?.role==="host")void signal("close",{code:pair.code,token:pair.token}).catch(()=>{});
   ui.screen.srcObject=null;
   ui.screen.hidden=true;
+  ui.fullscreen.hidden=true;
   ui.play.hidden=true;
   ui.code.textContent="";
   ui['code-panel'].hidden=true;
@@ -45,13 +46,16 @@ function config() {
   }
   return {iceServers, bundlePolicy: "max-bundle"};
 }
-const gamingCapture = {width:{ideal:1280,max:1280},height:{ideal:720,max:720},frameRate:{ideal:60,max:60}};
+const gamingCapture = {width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:60,max:60}};
 async function tuneSender(sender){
   // These hints are best effort; negotiation and the browser's congestion control still apply.
   try {
     const parameters = sender.getParameters();
     if (!parameters.encodings?.length) return;
     parameters.degradationPreference = "maintain-framerate";
+    const {width=0,height=0}=sender.track?.getSettings()??{};
+    const scale=Math.max(1,width/gamingCapture.width.max,height/gamingCapture.height.max);
+    if(scale>1)for(const encoding of parameters.encodings)encoding.scaleResolutionDownBy=Math.max(scale,encoding.scaleResolutionDownBy??1);
     await sender.setParameters(parameters);
   } catch {}
 }
@@ -74,6 +78,7 @@ function create(role, cfg, display) {
     if (current !== state) return;
     if (pc.connectionState === "connected") {
       clearTimeout(videoTimer);
+      if(role==="viewer")showViewerControls();
       say(role==="host"?"Video connected.":"Video connected. If it is paused, tap Play.");
     }
     if (pc.connectionState === "failed") say("Approved, but the video connection failed. Try both devices on the same Wi-Fi.");
@@ -91,6 +96,7 @@ function create(role, cfg, display) {
       tuneReceiver(event.receiver);
       ui.screen.srcObject = event.streams[0] ?? new MediaStream([event.track]);
       ui.screen.hidden = false;
+      ui.fullscreen.hidden = false;
       ui.screen.scrollIntoView({block:"nearest"});
       ui.screen.play().catch(() => {
         if(current===state){ui.play.hidden=false;say("Tap Play video on the iPad.");}

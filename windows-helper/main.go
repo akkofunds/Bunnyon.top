@@ -50,6 +50,7 @@ type event struct {
 	Code   string  `json:"code"`
 	Down   bool    `json:"down"`
 	Button int     `json:"button"`
+	Steps  int     `json:"steps"`
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
 }
@@ -175,6 +176,14 @@ func (s *session) apply(e event) bool {
 			delete(s.buttons, e.Button)
 		}
 		return true
+	case "wheel":
+		if e.Steps == 0 || e.Steps < -3 || e.Steps > 3 {
+			return false
+		}
+		i := rawInput{}
+		binary.LittleEndian.PutUint32(i.Data[8:], uint32(int32(e.Steps*120)))
+		binary.LittleEndian.PutUint32(i.Data[12:], 0x0800) // MOUSEEVENTF_WHEEL
+		return submit(i)
 	case "release":
 		s.release()
 		return true
@@ -222,7 +231,7 @@ func main() {
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]any{"token": secret, "singleMonitor": singleMonitor()})
+				json.NewEncoder(w).Encode(map[string]any{"token": secret, "singleMonitor": singleMonitor(), "wheel": true})
 				return
 			}
 			switch r.URL.Path {

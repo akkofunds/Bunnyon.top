@@ -7,9 +7,9 @@ const source = fs.readFileSync(new URL("../stream-site/stream-test.js",import.me
 const {gamingCapture,tuneSender,tuneReceiver} = vm.runInNewContext(source + "\n({gamingCapture,tuneSender,tuneReceiver})", {
   document:{getElementById:()=>({addEventListener(){}})},window:{addEventListener(){}},
 });
-test("gaming capture targets at most 720p and 60 FPS", () => {
-  assert.equal(gamingCapture.width.max,1280);
-  assert.equal(gamingCapture.height.max,720);
+test("gaming capture targets at most 1080p and 60 FPS", () => {
+  assert.equal(gamingCapture.width.max,1920);
+  assert.equal(gamingCapture.height.max,1080);
   assert.equal(gamingCapture.frameRate.ideal,60);
   assert.equal(gamingCapture.frameRate.max,60);
 });
@@ -32,4 +32,12 @@ test("unsupported hints do not block a stream", async () => {
   const supported={jitterBufferTarget:null};
   tuneReceiver(supported);
   assert.equal(supported.jitterBufferTarget,20);
+});
+
+test("sender scales a source that still reports 4K down to 1080p", async () => {
+  const parameters={encodings:[{}, {scaleResolutionDownBy:3}]};
+  let applied;
+  await tuneSender({track:{getSettings:()=>({width:3840,height:2160})},getParameters:()=>parameters,setParameters:p=>{applied=p;}});
+  assert.equal(applied.encodings[0].scaleResolutionDownBy,2);
+  assert.equal(applied.encodings[1].scaleResolutionDownBy,3);
 });

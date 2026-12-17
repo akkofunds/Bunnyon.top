@@ -3,7 +3,37 @@ export let localToken="";
 const get=id=>document.getElementById(id);
 const hostButton=get("local-control"), viewerButton=get("take-control"), panel=get("video-panel"), video=get("screen"), note=get("control-note");
 let channel, role, permitted=false, armed=false, helperReady=false, timer, queue=[], busy=false, generation=0;
-let lastMove=0, lastFlush=0;
+let lastMove=0, lastFlush=0, viewerConnected=false, wheelReady=false;
+const fullscreenButton=get("fullscreen");
+let wasFullscreen=false, scrollRemainder=0;
+function isFullscreen(){return document.fullscreenElement===panel||panel.classList.contains("viewer-expanded");}
+function syncFullscreen(){
+  const active=isFullscreen();
+  fullscreenButton.textContent=active?"Exit fullscreen":"Fullscreen";
+  fullscreenButton.setAttribute("aria-pressed",String(active));
+  if(wasFullscreen&&!active)disarm();
+  wasFullscreen=active;
+}
+function exitFullscreen(){
+  panel.classList.remove("viewer-expanded");
+  document.body.classList.remove("viewer-no-scroll");
+  if(document.fullscreenElement===panel)void document.exitFullscreen().catch(()=>{});
+  syncFullscreen();
+}
+fullscreenButton.addEventListener("click",async()=>{
+  if(isFullscreen()){exitFullscreen();return;}
+  if(panel.requestFullscreen){
+    try{await panel.requestFullscreen();}catch{}
+  }
+  if(video.hidden){exitFullscreen();return;}
+  if(document.fullscreenElement!==panel){
+    panel.classList.add("viewer-expanded");
+    document.body.classList.add("viewer-no-scroll");
+  }
+  syncFullscreen();
+  panel.focus();
+});
+document.addEventListener("fullscreenchange",syncFullscreen);
 const say=s=>{note.textContent=s;};
 async function local(path,body=[]){
   const response=await fetch(path,{method:"POST",mode:"same-origin",headers:{"Content-Type":"application/json","X-Bunny-Local":localToken},body:JSON.stringify(body),cache:"no-store",signal:AbortSignal.timeout(2000)});
@@ -18,13 +48,23 @@ if(LOCAL){
   }).then(data=>{
     localToken=typeof data.token==="string"?data.token:"";
     helperReady=Boolean(localToken&&data.singleMonitor===true);
+    wheelReady=data.wheel===true;
     if(!helperReady)say("To use mouse and keyboard, leave only one Windows monitor active.");
   }).catch(()=>say("Can't reach the Windows helper."));
 }
 export function canHostControl(track){
-  return helperReady&&track?.getSettings().displaySurface==="monitor";
+  if(!LOCAL)return false;
+  if(!helperReady){
+    say(localToken?"Leave only one Windows monitor active, then refresh this helper page.":"Wait for the Windows helper, then restart sharing from this page.");
+    return false;
+  }
+  if(track?.getSettings().displaySurface!=="monitor"){
+    say("To use mouse and keyboard, stop sharing and choose Entire Screen.");
+    return false;
+  }
+  return true;
 }
-function notify(state){if(channel?.readyState==="open")channel.send(JSON.stringify({state}));}
+function notify(state){if(channel?.readyState==="open")channel.send(JSON.stringify({state,wheel:state==="on"&&wheelReady}));}
 async function flush(stamp){
   if(!permitted||stamp!==generation||busy)return;
   if(!queue.length&&Date.now()-lastFlush<850)return;
@@ -46,11 +86,21 @@ function send(event){
 }
 function disarm(){
   if(armed)send({kind:"release"});
-  armed=false;video.controls=true;viewerButton.textContent="Take control";
+  armed=false;scrollRemainder=0;video.controls=true;viewerButton.textContent="Take control";
 }
-export function closeControls(){
-  disarm();stopHost();channel?.close();channel=null;
-  hostButton.hidden=true;viewerButton.hidden=true;say("");
+export function showViewerControls(){
+  viewerConnected=true;
+  viewerButton.hidden=false;
+  if(viewerButton.disabled){
+    say(channel?.readyState==="open"?"On Windows, click Enable mouse and keyboard.":channel?"Connecting mouse and keyboard…":"Video only. For control, share Entire Screen from the Windows helper with one active monitor.");
+  }
+}
+export function closeControls(keepLayout=false){
+  if(viewerConnected&&!keepLayout)exitFullscreen();
+  viewerConnected=false;
+  if(role==="viewer")wheelReady=false;
+  disarm();stopHost();const old=channel;channel=null;old?.close();
+  hostButton.hidden=true;viewerButton.hidden=true;viewerButton.disabled=true;say("");
 }
 const allowedKeys=/^(?:Key[A-Z]|Digit[0-9]|Arrow(?:Up|Down|Left|Right)|Backspace|Tab|Enter|Escape|Space|PageUp|PageDown|Home|End|Delete|ShiftLeft|ShiftRight|ControlLeft|ControlRight|Semicolon|Equal|Comma|Minus|Period|Slash|Backquote|BracketLeft|Backslash|BracketRight|Quote)$/;
 function valid(e){
@@ -58,18 +108,25 @@ function valid(e){
   if(e.kind==="move")return Number.isFinite(e.x)&&Number.isFinite(e.y)&&e.x>=0&&e.x<=1&&e.y>=0&&e.y<=1;
   if(e.kind==="key")return typeof e.code==="string"&&allowedKeys.test(e.code)&&typeof e.down==="boolean";
   if(e.kind==="button")return Number.isInteger(e.button)&&e.button>=0&&e.button<=2&&typeof e.down==="boolean";
+  if(e.kind==="wheel")return wheelReady&&Number.isInteger(e.steps)&&Math.abs(e.steps)>=1&&Math.abs(e.steps)<=3;
   return e.kind==="release";
 }
 export function attachControlChannel(dc, kind){
   if(channel||dc.label!=="bunny-control-v1"){dc.close();return;}
   channel=dc;role=kind;
-  dc.addEventListener("open",()=>{
+  if(kind==="viewer")viewerButton.disabled=true;
+  const onOpen=()=>{
     if(channel!==dc)return;
     if(role==="host"){hostButton.hidden=false;say("Enable input only for the viewer you just approved.");}
-  });
+    else if(viewerConnected)showViewerControls();
+  };
+  dc.addEventListener("open",onOpen,{once:true});
+  if(dc.readyState==="open")onOpen();
   dc.addEventListener("close",()=>{
     if(channel!==dc)return;
-    closeControls();
+    const keepViewer=role==="viewer"&&viewerConnected;
+    closeControls(keepViewer);
+    if(keepViewer){showViewerControls();say("Mouse and keyboard disconnected. Video can stay on.");}
   });
   dc.addEventListener("message",e=>{
     if(channel!==dc||typeof e.data!=="string"||e.data.length>500)return;
@@ -79,8 +136,8 @@ export function attachControlChannel(dc, kind){
       else if(queue.length<96)queue.push(msg);
       else stopHost();
     }
-    if(role==="viewer"&&msg?.state==="on"){viewerButton.hidden=false;say("Click Take control to use your mouse and keyboard.");}
-    if(role==="viewer"&&msg?.state==="off"){disarm();viewerButton.hidden=true;say("The PC stopped remote input.");}
+    if(role==="viewer"&&msg?.state==="on"){wheelReady=msg.wheel===true;viewerButton.disabled=false;viewerButton.hidden=false;say("Click Take control to use your mouse and keyboard.");}
+    if(role==="viewer"&&msg?.state==="off"){wheelReady=false;disarm();viewerButton.disabled=true;if(viewerConnected)viewerButton.hidden=false;say("On Windows, click Enable mouse and keyboard to resume.");}
   });
 }
 hostButton.addEventListener("click",async()=>{
@@ -97,7 +154,7 @@ hostButton.addEventListener("click",async()=>{
   finally{hostButton.disabled=false;}
 });
 viewerButton.addEventListener("click",()=>{
-  if(role!=="viewer"||channel?.readyState!=="open")return;
+  if(role!=="viewer"||channel?.readyState!=="open"||viewerButton.disabled)return;
   if(armed){disarm();return;}
   if(!video.videoWidth){say("Wait for the video to start.");return;}
   armed=true;video.controls=false;viewerButton.textContent="Release control";panel.focus();
@@ -128,7 +185,21 @@ video.addEventListener("pointerup",e=>{
 });
 video.addEventListener("pointercancel",()=>{if(armed)send({kind:"release"});});
 video.addEventListener("contextmenu",e=>{if(armed)e.preventDefault();});
+video.addEventListener("wheel",e=>{
+  if(!armed||!wheelReady||!Number.isFinite(e.deltaY)||!e.deltaY)return;
+  const loc=position(e);
+  if(!loc)return;
+  e.preventDefault();
+  const threshold=e.deltaMode===0?40:e.deltaMode===1?3:1;
+  scrollRemainder+=e.deltaY/threshold;
+  const steps=Math.trunc(scrollRemainder);
+  if(!steps)return;
+  scrollRemainder-=steps;
+  send(loc);
+  send({kind:"wheel",steps:-Math.sign(steps)*Math.min(3,Math.abs(steps))});
+},{passive:false});
 panel.addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&panel.classList.contains("viewer-expanded")){e.preventDefault();exitFullscreen();return;}
   if(!armed)return;
   if(e.key==="Escape"){e.preventDefault();disarm();return;}
   if(e.metaKey||e.altKey||!allowedKeys.test(e.code))return;
@@ -138,6 +209,6 @@ panel.addEventListener("keyup",e=>{
   if(!armed||!allowedKeys.test(e.code))return;
   e.preventDefault();send({kind:"key",code:e.code,down:false});
 });
-panel.addEventListener("focusout",()=>disarm());
+panel.addEventListener("focusout",e=>{if(!panel.contains(e.relatedTarget))disarm();});
 window.addEventListener("blur",()=>{if(armed)disarm();});
 document.addEventListener("visibilitychange",()=>{if(document.hidden&&armed)disarm();});
