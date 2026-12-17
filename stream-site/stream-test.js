@@ -45,6 +45,21 @@ function config() {
   }
   return {iceServers, bundlePolicy: "max-bundle"};
 }
+const gamingCapture = {width:{ideal:1280,max:1280},height:{ideal:720,max:720},frameRate:{ideal:60,max:60}};
+async function tuneSender(sender){
+  // These hints are best effort; negotiation and the browser's congestion control still apply.
+  try {
+    const parameters = sender.getParameters();
+    if (!parameters.encodings?.length) return;
+    parameters.degradationPreference = "maintain-framerate";
+    await sender.setParameters(parameters);
+  } catch {}
+}
+function tuneReceiver(receiver){
+  try {
+    if (receiver && "jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 20;
+  } catch {}
+}
 function create(role, cfg, display) {
   const pc = new RTCPeerConnection(cfg);
   const state = {pc, role, display};
@@ -59,7 +74,7 @@ function create(role, cfg, display) {
     if (current !== state) return;
     if (pc.connectionState === "connected") {
       clearTimeout(videoTimer);
-      say(role==="host"?"Video connected. Video only.":"Video connected. If it is paused, tap Play.");
+      say(role==="host"?"Video connected.":"Video connected. If it is paused, tap Play.");
     }
     if (pc.connectionState === "failed") say("Approved, but the video connection failed. Try both devices on the same Wi-Fi.");
     if (pc.connectionState === "disconnected") say("Connection interrupted.");
@@ -67,11 +82,13 @@ function create(role, cfg, display) {
   if (display) {
     for (const track of display.getVideoTracks()) {
       track.addEventListener("ended", () => { if (current === state) reset(); });
+      try { if ("contentHint" in track) track.contentHint = "motion"; } catch {}
       pc.addTransceiver(track, {direction:"sendonly", streams:[display]});
     }
   } else {
     pc.addEventListener("track", (event) => {
       if (current !== state || event.track.kind !== "video") return;
+      tuneReceiver(event.receiver);
       ui.screen.srcObject = event.streams[0] ?? new MediaStream([event.track]);
       ui.screen.hidden = false;
       ui.screen.scrollIntoView({block:"nearest"});
@@ -87,9 +104,13 @@ function create(role, cfg, display) {
           if (v.type !== "inbound-rtp" || (v.kind ?? v.mediaType) !== "video") continue;
           if (previous && v.timestamp > previous.time && Number.isFinite(v.framesDecoded)) {
             const fps = Math.max(0, Math.round((v.framesDecoded - previous.frames) * 1000 / (v.timestamp - previous.time)));
-            say((v.frameWidth && v.frameHeight ? v.frameWidth + "×" + v.frameHeight + " • " : "") + fps + " FPS decoded. Video only.");
+            const samples = v.jitterBufferEmittedCount - previous.samples;
+            const seconds = v.jitterBufferDelay - previous.delay;
+            const buffer = samples > 0 && Number.isFinite(seconds) && seconds >= 0
+              ? " • " + Math.round(seconds * 1000 / samples) + " ms video buffer" : "";
+            say((v.frameWidth && v.frameHeight ? v.frameWidth + "×" + v.frameHeight + " • " : "") + fps + " FPS decoded" + buffer);
           }
-          previous = {time: v.timestamp, frames: v.framesDecoded};
+          previous = {time: v.timestamp, frames: v.framesDecoded, samples: v.jitterBufferEmittedCount, delay: v.jitterBufferDelay};
         }
       }, 2000);
     });
@@ -148,7 +169,7 @@ async function start(role){
     if(role==="host"){
       if(LOCAL&&!localToken)throw new Error("Wait for the Windows helper to load.");
       if(!navigator.mediaDevices?.getDisplayMedia)throw new Error("Use Chrome or Edge on the Windows PC to share.");
-      display=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:60,max:60},...(LOCAL?{displaySurface:"monitor"}:{})},audio:false});
+      display=await navigator.mediaDevices.getDisplayMedia({video:{...gamingCapture,...(LOCAL?{displaySurface:"monitor"}:{})},audio:false});
       if(!still(id)){display.getTracks().forEach(t=>t.stop());return;}
       const pc=create(role,cfg,display);
       say("Creating a code…");
@@ -171,6 +192,9 @@ async function start(role){
         if((result.state==="approved"||result.state==="answered")&&!pair.approved)showApproved(pair);
         if(result.state!=="answered")return false;
         await pc.setRemoteDescription({type:"answer",sdp:result.sdp});
+        if(still(id))for (const sender of pc.getSenders()) {
+          if (sender.track?.kind==="video") void tuneSender(sender);
+        }
         if(still(id)){
           ui['code-panel'].hidden=true;
           ui.finish.hidden=true;
