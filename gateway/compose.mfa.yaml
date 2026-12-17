@@ -1,0 +1,6 @@
+# Optional Guacamole MFA. Merge with compose.yaml; never run by itself.
+services:
+  guacamole:
+    environment:
+      TOTP_ENABLED: "true"
+      TOTP_ISSUER: "Bunnyon.top"
