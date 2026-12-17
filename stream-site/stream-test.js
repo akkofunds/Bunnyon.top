@@ -1,9 +1,10 @@
+import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls } from "./controls.js";
 const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
 let current = null, session=null, epoch = 0, rateTimer = 0, videoTimer=0;
 const say = s => { ui.status.textContent = s; };
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
 async function signal(action, details={}){
-  const response=await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...details}),cache:"no-store",signal:AbortSignal.timeout(8000)});
+  const response=await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json",...(LOCAL?{"X-Bunny-Local":localToken}:{})},body:JSON.stringify({action,...details}),cache:"no-store",signal:AbortSignal.timeout(8000)});
   const data=await response.json().catch(()=>({}));
   if(!response.ok){
     const error=new Error(data.error||"Pairing is unavailable. Try again shortly.");
@@ -14,6 +15,7 @@ async function signal(action, details={}){
 }
 function reset(){
   epoch++;
+  closeControls();
   clearInterval(rateTimer);
   clearTimeout(videoTimer);
   const old=current, pair=session;
@@ -47,6 +49,12 @@ function create(role, cfg, display) {
   const pc = new RTCPeerConnection(cfg);
   const state = {pc, role, display};
   current = state;
+  if(role==="host"&&canHostControl(display?.getVideoTracks()[0])){
+    attachControlChannel(pc.createDataChannel("bunny-control-v1"),"host");
+  }
+  if(role==="viewer"){
+    pc.addEventListener("datachannel",e=>attachControlChannel(e.channel,"viewer"));
+  }
   pc.addEventListener("connectionstatechange", () => {
     if (current !== state) return;
     if (pc.connectionState === "connected") {
@@ -138,8 +146,9 @@ async function start(role){
   try{
     const cfg=config();
     if(role==="host"){
+      if(LOCAL&&!localToken)throw new Error("Wait for the Windows helper to load.");
       if(!navigator.mediaDevices?.getDisplayMedia)throw new Error("Use Chrome or Edge on the Windows PC to share.");
-      display=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:60,max:60}},audio:false});
+      display=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:60,max:60},...(LOCAL?{displaySurface:"monitor"}:{})},audio:false});
       if(!still(id)){display.getTracks().forEach(t=>t.stop());return;}
       const pc=create(role,cfg,display);
       say("Creating a code…");

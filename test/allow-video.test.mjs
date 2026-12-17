@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-const source=fs.readFileSync(new URL("../stream-site/stream-test.js",import.meta.url),"utf8");
+const source=fs.readFileSync(new URL("../stream-site/stream-test.js",import.meta.url),"utf8").replace(/^import[^\n]+\n/, "");
 function stub(statusResponse){
   const nodes=new Map();
   const get=id=>{
@@ -19,7 +19,7 @@ function stub(statusResponse){
     gather:iceComplete
   })
   `,{
-    document:{getElementById:get},window:{addEventListener(){}},AbortSignal,
+    document:{getElementById:get},window:{addEventListener(){}},AbortSignal,LOCAL:false,closeControls(){},
     fetch:async (url,options)=>statusResponse(JSON.parse(options.body)),
     setTimeout:(fn,ms)=>setTimeout(fn,ms<=500?0:ms),clearTimeout,clearInterval,
   });

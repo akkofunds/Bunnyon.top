@@ -1,0 +1,143 @@
+export const LOCAL = location.protocol==="http:"&&location.hostname==="127.0.0.1";
+export let localToken="";
+const get=id=>document.getElementById(id);
+const hostButton=get("local-control"), viewerButton=get("take-control"), panel=get("video-panel"), video=get("screen"), note=get("control-note");
+let channel, role, permitted=false, armed=false, helperReady=false, timer, queue=[], busy=false, generation=0;
+let lastMove=0, lastFlush=0;
+const say=s=>{note.textContent=s;};
+async function local(path,body=[]){
+  const response=await fetch(path,{method:"POST",mode:"same-origin",headers:{"Content-Type":"application/json","X-Bunny-Local":localToken},body:JSON.stringify(body),cache:"no-store",signal:AbortSignal.timeout(2000)});
+  if(!response.ok)throw new Error((await response.text()).trim()||"The Windows helper stopped.");
+}
+if(LOCAL){
+  document.getElementById("local-helper").hidden=false;
+  document.getElementById("view-form").hidden=true;
+  fetch("/local/settings",{mode:"same-origin",cache:"no-store"}).then(r=>{
+    if(!r.ok)throw Error();
+    return r.json();
+  }).then(data=>{
+    localToken=typeof data.token==="string"?data.token:"";
+    helperReady=Boolean(localToken&&data.singleMonitor===true);
+    if(!helperReady)say("To use mouse and keyboard, leave only one Windows monitor active.");
+  }).catch(()=>say("Can't reach the Windows helper."));
+}
+export function canHostControl(track){
+  return helperReady&&track?.getSettings().displaySurface==="monitor";
+}
+function notify(state){if(channel?.readyState==="open")channel.send(JSON.stringify({state}));}
+async function flush(stamp){
+  if(!permitted||stamp!==generation||busy)return;
+  if(!queue.length&&Date.now()-lastFlush<850)return;
+  lastFlush=Date.now();busy=true;
+  const events=queue.splice(0,24);
+  try{await local("/local/input",events);}
+  catch(e){if(stamp===generation){stopHost();say(e.message);}}
+  finally{if(stamp===generation)busy=false;}
+}
+function stopHost(){
+  ++generation;permitted=false;queue=[];busy=false;clearInterval(timer);
+  if(LOCAL&&localToken)void local("/local/stop").catch(()=>{});
+  hostButton.textContent="Enable mouse and keyboard";
+  notify("off");
+}
+function send(event){
+  if(channel?.readyState!=="open"||channel.bufferedAmount>24000)return;
+  channel.send(JSON.stringify(event));
+}
+function disarm(){
+  if(armed)send({kind:"release"});
+  armed=false;video.controls=true;viewerButton.textContent="Take control";
+}
+export function closeControls(){
+  disarm();stopHost();channel?.close();channel=null;
+  hostButton.hidden=true;viewerButton.hidden=true;say("");
+}
+const allowedKeys=/^(?:Key[A-Z]|Digit[0-9]|Arrow(?:Up|Down|Left|Right)|Backspace|Tab|Enter|Escape|Space|PageUp|PageDown|Home|End|Delete|ShiftLeft|ShiftRight|ControlLeft|ControlRight|Semicolon|Equal|Comma|Minus|Period|Slash|Backquote|BracketLeft|Backslash|BracketRight|Quote)$/;
+function valid(e){
+  if(!e||typeof e!=="object")return false;
+  if(e.kind==="move")return Number.isFinite(e.x)&&Number.isFinite(e.y)&&e.x>=0&&e.x<=1&&e.y>=0&&e.y<=1;
+  if(e.kind==="key")return typeof e.code==="string"&&allowedKeys.test(e.code)&&typeof e.down==="boolean";
+  if(e.kind==="button")return Number.isInteger(e.button)&&e.button>=0&&e.button<=2&&typeof e.down==="boolean";
+  return e.kind==="release";
+}
+export function attachControlChannel(dc, kind){
+  if(channel||dc.label!=="bunny-control-v1"){dc.close();return;}
+  channel=dc;role=kind;
+  dc.addEventListener("open",()=>{
+    if(channel!==dc)return;
+    if(role==="host"){hostButton.hidden=false;say("Enable input only for the viewer you just approved.");}
+  });
+  dc.addEventListener("close",()=>{
+    if(channel!==dc)return;
+    closeControls();
+  });
+  dc.addEventListener("message",e=>{
+    if(channel!==dc||typeof e.data!=="string"||e.data.length>500)return;
+    let msg;try{msg=JSON.parse(e.data);}catch{return;}
+    if(role==="host"&&permitted&&valid(msg)){
+      if(msg.kind==="move"&&queue.at(-1)?.kind==="move")queue[queue.length-1]=msg;
+      else if(queue.length<96)queue.push(msg);
+      else stopHost();
+    }
+    if(role==="viewer"&&msg?.state==="on"){viewerButton.hidden=false;say("Click Take control to use your mouse and keyboard.");}
+    if(role==="viewer"&&msg?.state==="off"){disarm();viewerButton.hidden=true;say("The PC stopped remote input.");}
+  });
+}
+hostButton.addEventListener("click",async()=>{
+  if(role!=="host"||channel?.readyState!=="open"||!helperReady)return;
+  if(permitted){stopHost();say("Remote input is off.");return;}
+  const mine=++generation;hostButton.disabled=true;
+  try{
+    await local("/local/enable");
+    if(mine!==generation){void local("/local/stop").catch(()=>{});return;}
+    permitted=true;timer=setInterval(()=>void flush(mine),34);
+    hostButton.textContent="Disable mouse and keyboard";notify("on");
+    say("Remote input is on. Use Disable or Pause/Break to stop.");
+  }catch(e){if(mine===generation){stopHost();say(e.message);}}
+  finally{hostButton.disabled=false;}
+});
+viewerButton.addEventListener("click",()=>{
+  if(role!=="viewer"||channel?.readyState!=="open")return;
+  if(armed){disarm();return;}
+  if(!video.videoWidth){say("Wait for the video to start.");return;}
+  armed=true;video.controls=false;viewerButton.textContent="Release control";panel.focus();
+  say("Control is on. Press Escape or click outside the video to release.");
+});
+function position(e){
+  const r=video.getBoundingClientRect(), w=video.videoWidth, h=video.videoHeight;
+  if(!w||!h||!r.width||!r.height)return null;
+  const scale=Math.min(r.width/w,r.height/h), fw=w*scale, fh=h*scale;
+  const x=(e.clientX-r.left-(r.width-fw)/2)/fw, y=(e.clientY-r.top-(r.height-fh)/2)/fh;
+  if(x<0||x>1||y<0||y>1)return null;
+  return {kind:"move",x,y};
+}
+video.addEventListener("pointermove",e=>{
+  if(!armed||performance.now()-lastMove<25)return;
+  const loc=position(e);if(loc){lastMove=performance.now();send(loc);}
+});
+video.addEventListener("pointerdown",e=>{
+  if(!armed||e.button<0||e.button>2)return;
+  const loc=position(e);if(!loc)return;
+  e.preventDefault();panel.focus();video.setPointerCapture(e.pointerId);
+  send(loc);send({kind:"button",button:e.button,down:true});
+});
+video.addEventListener("pointerup",e=>{
+  if(!armed||e.button<0||e.button>2)return;
+  e.preventDefault();const loc=position(e);if(loc)send(loc);
+  send({kind:"button",button:e.button,down:false});
+});
+video.addEventListener("pointercancel",()=>{if(armed)send({kind:"release"});});
+video.addEventListener("contextmenu",e=>{if(armed)e.preventDefault();});
+panel.addEventListener("keydown",e=>{
+  if(!armed)return;
+  if(e.key==="Escape"){e.preventDefault();disarm();return;}
+  if(e.metaKey||e.altKey||!allowedKeys.test(e.code))return;
+  e.preventDefault();if(!e.repeat)send({kind:"key",code:e.code,down:true});
+});
+panel.addEventListener("keyup",e=>{
+  if(!armed||!allowedKeys.test(e.code))return;
+  e.preventDefault();send({kind:"key",code:e.code,down:false});
+});
+panel.addEventListener("focusout",()=>disarm());
+window.addEventListener("blur",()=>{if(armed)disarm();});
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&armed)disarm();});

@@ -11,7 +11,9 @@ const actions=["create","join","hostState","approve","viewerState","answer","clo
 function videoOnly(s){
   if(typeof s!=="string"||s.length>24000||!s.startsWith("v=0"))return false;
   const media=s.split(/\r?\n/).filter(l=>l.startsWith("m="));
-  return media.length===1&&media[0].startsWith("m=video ");
+  const video=media.filter(line=>line.startsWith("m=video "));
+  const control=media.filter(line=>/^m=application \d+ (?:UDP|TCP)\/DTLS\/SCTP webrtc-datachannel$/.test(line));
+  return video.length===1&&control.length<=1&&media.length===video.length+control.length;
 }
 
 async function runtimeData(){
@@ -37,7 +39,7 @@ export function buildHandler({getStore=runtimeData,now=Date.now,newToken=token,p
     if(!actions.includes(action))return send(400,{error:"Invalid pairing request."});
     if(action!=="create"&&!(typeof code==="string"&&PIN.test(code)))return send(400,{error:"Enter exactly six digits."});
     if(!["create","join"].includes(action)&&!(typeof credential==="string"&&SECRET.test(credential)))return send(403,{error:"Start pairing again."});
-    if(["create","answer"].includes(action)&&!videoOnly(sdp))return send(400,{error:"Only one video track is supported."});
+    if(["create","answer"].includes(action)&&!videoOnly(sdp))return send(400,{error:"Only one video track and an optional control channel are supported."});
     if(action==="approve"&&!(typeof requestId==="string"&&SECRET.test(requestId)))return send(400,{error:"Wait for your iPad to request access."});
     try{
       const cache=await getStore();

@@ -1,0 +1,79 @@
+name: Sign Bunny Windows helper
+on: workflow_dispatch
+permissions: {}
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: stable
+          cache: false
+      - name: Build Windows executables
+        run: |
+          mkdir -p "$RUNNER_TEMP/windows-build"
+          OUTPUT="$RUNNER_TEMP/windows-build/BunnyWindows-x64.exe" sh windows-helper/build.sh
+          GOARCH=arm64 OUTPUT="$RUNNER_TEMP/windows-build/BunnyWindows-arm64.exe" sh windows-helper/build.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-internal
+          path: ${{ runner.temp }}/windows-build/*.exe
+          if-no-files-found: error
+          retention-days: 1
+  sign:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: windows-2025
+    environment: windows-signing
+    permissions:
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-internal
+          path: ${{ runner.temp }}/signed
+      - uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ runner.temp }}/signed
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Verify publisher and generate checksums
+        shell: pwsh
+        env:
+          EXPECTED_SUBJECT: ${{ vars.WINDOWS_SIGNER_SUBJECT }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:EXPECTED_SUBJECT)) { throw "Set the expected publisher subject" }
+          $dir = Join-Path $env:RUNNER_TEMP "signed"
+          $checksums = foreach ($name in @("BunnyWindows-x64.exe", "BunnyWindows-arm64.exe")) {
+            $file = Join-Path $dir $name
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -cne $env:EXPECTED_SUBJECT -or !$sig.TimeStamperCertificate) {
+              throw "Bad signature, wrong publisher, or missing timestamp: $name"
+            }
+            "$( (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant() )  $name"
+          }
+          $checksums | Set-Content -Encoding ascii (Join-Path $dir "SHA256SUMS.txt")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Bunny-Windows-signed
+          path: ${{ runner.temp }}/signed/*
+          if-no-files-found: error
+          retention-days: 7
