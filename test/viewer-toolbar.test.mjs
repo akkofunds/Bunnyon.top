@@ -29,3 +29,15 @@ test("video track reveals both controls even before the connected event",()=>{
   assert.equal(get("fullscreen").hidden,false);
   assert.equal(controls,1);
 });
+
+test("both viewer entry points start the viewer role that listens for control",()=>{
+  const calls=[],handlers={};
+  vm.runInNewContext(src+'\nstart=role=>calls.push(role);',{
+    calls,document:{getElementById:id=>({addEventListener(name,fn){handlers[id+"/"+name]=fn;}})},
+    window:{addEventListener(){}}
+  });
+  handlers["host/click"]();
+  handlers["watch/click"]();
+  handlers["pin/keydown"]({key:"Enter"});
+  assert.deepEqual(calls,["host","viewer","viewer"]);
+});

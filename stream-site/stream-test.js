@@ -242,8 +242,8 @@ async function start(role){
   }
 }
 ui.host.addEventListener("click",()=>void start("host"));
-ui.watch.addEventListener("click",()=>void start("watch"));
-ui.pin.addEventListener("keydown",e=>{if(e.key==="Enter")void start("watch");});
+ui.watch.addEventListener("click",()=>void start("viewer"));
+ui.pin.addEventListener("keydown",e=>{if(e.key==="Enter")void start("viewer");});
 ui.finish.addEventListener("click",async()=>{
   const pair=session;
   if(pair?.role!=="host"||pair.approved||pair.approving||!pair.requestId)return;
