@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111617">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="An inline remote desktop viewer for your own Tailscale and Apache Guacamole gateway.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src https://*.ts.net; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PC Remote · Desktop Viewer</title>
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./viewer.css">
+<script type="module" src="./viewer.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true">
+<symbol id="i-pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8m-7-9 2-2-2-2m4 4h3"/></symbol>
+<symbol id="i-gateway" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01m5-9h4m-4 9h4"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="m9 15 6-6m-3.5 7.5L9 19a3.5 3.5 0 0 1-5-5l2.5-2.5m6-4L15 5a3.5 3.5 0 0 1 5 5l-2.5 2.5"/></symbol>
+<symbol id="i-focus" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+<symbol id="i-unfocus" viewBox="0 0 24 24"><path d="M9 4v5H4m11-5v5h5m0 6h-5v5m-6 0v-5H4"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9m5-6a8 8 0 1 1-10 0"/></symbol>
+<symbol id="i-external" viewBox="0 0 24 24"><path d="M10 5H5v14h14v-5m-6-9h6v6m0-6-8 8"/></symbol>
+<symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M10 9a2 2 0 1 1 3.5 1.3L12 12v1m0 3h.01"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4-2 7.3-7 10-5-2.7-7-6-7-10V6Zm-3 9 2 2 4-4"/></symbol>
+<symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+</svg>
+<header class="app-header">
+  <div class="header-inner">
+    <div class="brand"><span class="app-icon"><svg aria-hidden="true"><use href="#i-pc"/></svg></span><span><h1>PC Remote</h1><small>DESKTOP VIEWER</small></span></div>
+    <span class="header-state" id="header-state" data-phase="idle">Idle</span>
+  </div>
+</header>
+<noscript><p class="noscript">Turn on JavaScript to open your gateway in this viewer.</p></noscript>
+<main class="workspace" id="workspace">
+  <section class="setup card" aria-labelledby="gateway-heading">
+    <header class="section-head"><span class="section-icon"><svg aria-hidden="true"><use href="#i-gateway"/></svg></span><div><h2 id="gateway-heading">Your gateway</h2><p>Use your private Tailscale address.</p></div></header>
+    <form id="gateway-form" novalidate>
+      <label for="gateway-url">Gateway address</label>
+      <div class="address-field"><svg aria-hidden="true"><use href="#i-link"/></svg><input id="gateway-url" inputmode="url" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go" aria-describedby="gateway-hint gateway-error" placeholder="https://home-pc.my-tailnet.ts.net/" maxlength="144"></div>
+      <p id="gateway-hint" class="field-hint">Use the HTTPS root only. No custom port or path.</p>
+      <p class="inline-error" id="gateway-error" hidden></p>
+      <label class="remember"><input type="checkbox" id="remember-address"><span>Remember address in this browser</span></label>
+      <button type="submit" id="review-button" class="primary"><svg aria-hidden="true"><use href="#i-link"/></svg>Review &amp; connect</button>
+    </form>
+    <div class="storage-bar"><span id="storage-note" role="status">Address is not saved.</span><button type="button" class="text-button" id="forget-address" hidden>Forget</button></div>
+    <p class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><span>Enter your username and password only inside your own Guacamole gateway.</span></p>
+  </section>
+
+  <section class="viewer card" id="viewer" aria-labelledby="viewer-heading" tabindex="-1">
+    <header class="viewer-top">
+      <div class="viewer-title"><svg aria-hidden="true"><use href="#i-pc"/></svg><div><h2 id="viewer-heading">Remote desktop</h2><p id="viewer-host">Guacamole viewer</p></div></div>
+      <div class="viewer-controls">
+        <button type="button" id="focus-button" class="tool-button" aria-pressed="false" hidden><svg aria-hidden="true"><use id="focus-icon" href="#i-focus"/></svg><span id="focus-label">Focus</span></button>
+        <button type="button" id="disconnect-button" class="tool-button disconnect" hidden><svg aria-hidden="true"><use href="#i-power"/></svg><span>Disconnect</span></button>
+      </div>
+    </header>
+    <div id="stage" class="stage" data-phase="idle">
+      <div class="screen-placeholder" id="screen-placeholder">
+        <div class="screen-mark"><svg aria-hidden="true"><use href="#i-pc"/></svg></div>
+        <h3>Ready for your PC</h3>
+        <p>Turn on Tailscale on this device, then connect your gateway to view your Windows desktop here.</p>
+      </div>
+      <div class="frame-host" id="frame-host" hidden></div>
+    </div>
+    <footer class="viewer-foot">
+      <div class="viewer-state" role="status" aria-live="polite" aria-atomic="true"><i aria-hidden="true"></i><span id="viewer-note">Waiting for a gateway address.</span></div>
+      <span class="orientation">Landscape gives you more room.</span>
+    </footer>
+  </section>
+
+  <section class="support card" aria-labelledby="support-heading">
+    <details id="help">
+      <summary><svg aria-hidden="true"><use href="#i-help"/></svg><h2 id="support-heading">Connection help</h2><svg class="chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+      <div class="help-content">
+        <div><h3>Blank screen or frame blocked?</h3><p>Check that Tailscale is active here and your gateway is reachable. The gateway must explicitly allow this viewer’s web origin to embed it.</p></div>
+        <div><h3>Safari sign-in or keyboard trouble?</h3><p>Safari can restrict cross-site sign-in storage. Tap inside the viewer to refocus it. If sign-in loops, open your gateway in its own tab, sign in there, and try reconnecting here. Some gateway setups only work in their own tab.</p></div>
+        <div><h3>Ending a session</h3><p>Disconnect closes this viewer. Use your gateway’s sign-out controls when you want to end its login session.</p></div>
+        <a class="secondary" id="gateway-external" target="_blank" rel="noopener noreferrer" hidden><svg aria-hidden="true"><use href="#i-external"/></svg>Open confirmed gateway in its own tab</a>
+      </div>
+    </details>
+  </section>
+</main>
+<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-details">
+  <div class="confirm-sheet">
+    <span class="confirm-icon"><svg aria-hidden="true"><use href="#i-shield"/></svg></span>
+    <h2 id="confirm-title">Open this gateway?</h2>
+    <p id="confirm-details">Continue only if this is your own Guacamole gateway on your tailnet. It will open inside the desktop viewer.</p>
+    <code id="confirm-url"></code>
+    <div class="confirm-actions"><button class="secondary" type="button" id="cancel-connect" autofocus>Cancel</button><button class="primary" type="button" id="confirm-connect">Connect</button></div>
+  </div>
+</dialog>
+</body>
+</html>

@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+gateway/state/
+gateway/secrets/
+gateway/.state/
+*.log
+.vercel/
+
+*.local.hujson
