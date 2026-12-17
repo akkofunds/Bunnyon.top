@@ -126,6 +126,7 @@ async function start(role){
       say("Enter the code on your iPad.");
       await pairingState(role,pair,id,async result=>{
         if(result.state==="requested"&&!pair.approved){
+          pair.requestId=result.requestId;
           ui.finish.hidden=false;
           say("A viewer wants to connect. Allow it only if you just entered the code.");
         }
@@ -169,10 +170,10 @@ ui.watch.addEventListener("click",()=>void start("watch"));
 ui.pin.addEventListener("keydown",e=>{if(e.key==="Enter")void start("watch");});
 ui.finish.addEventListener("click",async()=>{
   const pair=session;
-  if(pair?.role!=="host"||pair.approved)return;
+  if(pair?.role!=="host"||pair.approved||!pair.requestId)return;
   ui.finish.disabled=true;
   try{
-    await signal("approve",{code:pair.code,token:pair.token});
+    await signal("approve",{code:pair.code,token:pair.token,requestId:pair.requestId});
     if(session!==pair)return;
     pair.approved=true;
     ui.finish.hidden=true;

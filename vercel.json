@@ -36,5 +36,8 @@
       "destination": "/",
       "permanent": false
     }
+  ],
+  "regions": [
+    "iad1"
   ]
 }

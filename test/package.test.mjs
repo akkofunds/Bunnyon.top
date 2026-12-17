@@ -6,6 +6,7 @@ test("Vercel publishes the video test as the only homepage", async () => {
   const config = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
   assert.equal(config.outputDirectory, "stream-site");
   assert.equal(config.buildCommand, null);
+  assert.deepEqual(config.regions, ["iad1"]);
   assert.equal(config.functions, undefined);
   assert.deepEqual(config.redirects, [{source:"/stream-test.html", destination:"/", permanent:false}]);
   const output = new URL("../stream-site/", import.meta.url);
