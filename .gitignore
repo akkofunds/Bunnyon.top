@@ -8,3 +8,8 @@ gateway/.state/
 .vercel/
 
 *.local.hujson
+
+windows-helper/*.exe
+windows-helper/assets/*.html
+windows-helper/assets/*.js
+windows-helper/assets/*.css

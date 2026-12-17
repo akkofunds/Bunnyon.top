@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
-const script=fs.readFileSync(new URL("../stream-site/stream-test.js",import.meta.url),"utf8");
+const script=fs.readFileSync(new URL("../stream-site/stream-test.js",import.meta.url),"utf8").replace(/^import[^\n]+\n/, "");
 test("invalid codes never send a pairing request",async()=>{
   const nodes=new Map();
   const get=id=>{
@@ -15,7 +15,7 @@ test("invalid codes never send a pairing request",async()=>{
   };
   let calls=0;
   vm.runInNewContext(script,{
-    document:{getElementById:get},window:{addEventListener(){}},
+    document:{getElementById:get},window:{addEventListener(){}},LOCAL:false,closeControls(){},
     fetch(){calls++;throw Error("not called");},setTimeout,clearTimeout,clearInterval,
   });
   get("pin").value="12345";

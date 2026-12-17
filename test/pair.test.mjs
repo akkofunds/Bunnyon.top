@@ -43,7 +43,7 @@ test("rejects malformed and cross-origin requests and enforces expiry",async()=>
   const {send,advance}=fixture();
   assert.equal((await send({action:"create",sdp:offer},{origin:"https://other.example"})).statusCode,403);
   assert.equal((await send({action:"hostState",code:"012345"})).statusCode,403);
-  assert.equal((await send({action:"create",sdp:offer+"\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel"})).statusCode,400);
+  assert.equal((await send({action:"create",sdp:offer+"\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111"})).statusCode,400);
   await send({action:"create",sdp:offer});
   advance(181000);
   assert.equal((await send({action:"join",code:"012345"})).statusCode,404);
@@ -52,4 +52,9 @@ test("bursts of wrong codes are limited even when none match",async()=>{
   const {send}=fixture();
   for(let n=0;n<10;n++)assert.equal((await send({action:"join",code:"012345"})).statusCode,404);
   assert.equal((await send({action:"join",code:"012345"})).statusCode,429);
+});
+
+test("accepts a normal WebRTC data channel alongside video",async()=>{
+  const {send}=fixture();
+  assert.equal((await send({action:"create",sdp:offer+"\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel"})).statusCode,200);
 });
