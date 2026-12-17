@@ -1,4 +1,8 @@
-# Bunnyon.top • Private PC Viewer
+# Bunnyon.top
+
+Vercel serves the [video-only Stream Test](STREAM-TEST.md) at `/`. No iPad app is required. The old gateway remains in Git for rollback and is not deployed.
+
+## Previous gateway setup (archived)
 
 The Windows screen and controls appear **inside the Vercel page**. Vercel serves only the viewer. The actual RDP session runs between a private gateway at home and Windows Pro, using Apache Guacamole. No Chrome Remote Desktop, Google account, or open internet-facing RDP port is required.
 

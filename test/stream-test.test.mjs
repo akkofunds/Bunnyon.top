@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-const source = fs.readFileSync(new URL("../dist/stream-test.js", import.meta.url), "utf8");
+const source = fs.readFileSync(new URL("../stream-site/stream-test.js", import.meta.url), "utf8");
 
 function setup() {
   const elements = new Map();
