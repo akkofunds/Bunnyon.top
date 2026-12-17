@@ -1,0 +1,35 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+const source = fs.readFileSync(new URL("../stream-site/stream-test.js",import.meta.url),"utf8").replace(/^import[^\n]+\n/, "");
+const {gamingCapture,tuneSender,tuneReceiver} = vm.runInNewContext(source + "\n({gamingCapture,tuneSender,tuneReceiver})", {
+  document:{getElementById:()=>({addEventListener(){}})},window:{addEventListener(){}},
+});
+test("gaming capture targets at most 720p and 60 FPS", () => {
+  assert.equal(gamingCapture.width.max,1280);
+  assert.equal(gamingCapture.height.max,720);
+  assert.equal(gamingCapture.frameRate.ideal,60);
+  assert.equal(gamingCapture.frameRate.max,60);
+});
+test("sender prefers keeping frames without replacing negotiated parameters", async () => {
+  const parameters = {transactionId:"id",encodings:[{active:true}]};
+  let applied;
+  await tuneSender({getParameters:()=>parameters,setParameters:p=>{applied=p;}});
+  assert.equal(applied,parameters);
+  assert.equal(applied.degradationPreference,"maintain-framerate");
+  assert.equal(applied.encodings[0].active,true);
+});
+test("unsupported hints do not block a stream", async () => {
+  await tuneSender({getParameters:()=>({encodings:[{}]}),setParameters:async()=>{throw Error("unsupported");}});
+  let emptyCalls = 0;
+  await tuneSender({getParameters:()=>({encodings:[]}),setParameters:()=>{emptyCalls++;}});
+  assert.equal(emptyCalls,0);
+  const unsupported={};
+  tuneReceiver(unsupported);
+  assert.equal("jitterBufferTarget" in unsupported,false);
+  const supported={jitterBufferTarget:null};
+  tuneReceiver(supported);
+  assert.equal(supported.jitterBufferTarget,20);
+});
