@@ -1,38 +1,28 @@
-const get = (id) => document.getElementById(id);
-const ui = Object.fromEntries(["host", "watch", "finish", "stop", "incoming", "outgoing", "screen", "status", "turn-url", "turn-user", "turn-pass"].map(id => [id, get(id)]));
-let current = null;
-let epoch = 0;
-let rateTimer = 0;
-const say = (s) => { ui.status.textContent = s; };
-const reset = () => {
+const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
+let current = null, session=null, epoch = 0, rateTimer = 0;
+const say = s => { ui.status.textContent = s; };
+const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
+async function signal(action, details={}){
+  const response=await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...details}),cache:"no-store",signal:AbortSignal.timeout(8000)});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok) throw new Error(data.error||"Pairing is unavailable. Try again shortly.");
+  return data;
+}
+function reset(){
   epoch++;
   clearInterval(rateTimer);
-  const old = current;
-  current = null;
-  if (old) {
-    old.pc.close();
-    for (const track of old.display?.getTracks() ?? []) track.stop();
-  }
-  if (ui.screen.srcObject) ui.screen.srcObject = null;
-  ui.screen.hidden = true;
-  ui.incoming.value = "";
-  ui.outgoing.value = "";
-  ui.finish.hidden = true;
-  ui.host.disabled = ui.watch.disabled = ui.finish.disabled = false;
-  say("Stopped. Make a new code to start again.");
-};
-function description(type) {
-  const text = ui.incoming.value.trim();
-  if (!text || text.length > 65536) throw new Error("Paste the complete code from your other device.");
-  let parsed;
-  try { parsed = JSON.parse(text); } catch { throw new Error("This is not a valid connection code."); }
-  if (parsed?.type !== type || typeof parsed.sdp !== "string" || !parsed.sdp.startsWith("v=0")) {
-    throw new Error(type === "offer" ? "Paste the Windows share code first." : "Paste the iPad reply code.");
-  }
-  if (parsed.sdp.split(/\r?\n/).some(line => line.startsWith("m=") && !line.startsWith("m=video "))) {
-    throw new Error("This test accepts video only.");
-  }
-  return {type, sdp: parsed.sdp};
+  const old=current, pair=session;
+  current=null; session=null;
+  if(old){old.pc.close();for(const track of old.display?.getTracks()??[])track.stop();}
+  if(pair?.role==="host")void signal("close",{code:pair.code,token:pair.token}).catch(()=>{});
+  ui.screen.srcObject=null;
+  ui.screen.hidden=true;
+  ui.code.textContent="";
+  ui['code-panel'].hidden=true;
+  ui.finish.hidden=true;
+  ui.pin.value="";
+  ui.host.disabled=ui.watch.disabled=ui.finish.disabled=false;
+  say("Ready to pair.");
 }
 function config() {
   const url = ui["turn-url"].value.trim();
@@ -53,7 +43,7 @@ function create(role, cfg, display) {
   current = state;
   pc.addEventListener("connectionstatechange", () => {
     if (current !== state) return;
-    if (pc.connectionState === "connected") say("Connected. This test does not send input.");
+    if (pc.connectionState === "connected") say("Connected. Video only.");
     if (pc.connectionState === "failed") say("Connection failed. Try an approved TURN relay on both devices.");
     if (pc.connectionState === "disconnected") say("Connection interrupted.");
   });
@@ -100,57 +90,95 @@ function iceComplete(pc) {
     check();
   });
 }
-async function output(pc, type) {
-  await iceComplete(pc);
-  if (pc !== current?.pc) return;
-  const {sdp} = pc.localDescription;
-  ui.outgoing.value = JSON.stringify({type, sdp});
+
+function still(id){return epoch===id;}
+async function pairingState(role,pair,id,handle){
+  const deadline=Date.now()+pair.ttl*1000;
+  while(still(id) && Date.now()<deadline){
+    const state=await signal(role==="host"?"hostState":"viewerState",{code:pair.code,token:pair.token});
+    if(!still(id))return;
+    if(await handle(state))return;
+    await sleep(2400);
+  }
+  if(still(id))throw new Error("Code expired. Tap Share from Windows to make a new one.");
 }
-async function start(role) {
-  if (current || ui.host.disabled) return;
-  const session = ++epoch;
+async function start(role){
+  if(current||ui.host.disabled)return;
+  const id=++epoch;
+  ui.host.disabled=ui.watch.disabled=true;
   let display;
-  ui.host.disabled = ui.watch.disabled = true;
-  try {
-    const cfg = config();
-    if (role === "host") {
-      if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("Share from Edge or Chrome on the Windows PC.");
-      display = await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:60,max:60}},audio:false});
-      if (epoch !== session) { display.getTracks().forEach(track => track.stop()); return; }
-      const pc = create(role, cfg, display);
+  try{
+    const cfg=config();
+    if(role==="host"){
+      if(!navigator.mediaDevices?.getDisplayMedia)throw new Error("Use Chrome or Edge on the Windows PC to share.");
+      display=await navigator.mediaDevices.getDisplayMedia({video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:60,max:60}},audio:false});
+      if(!still(id)){display.getTracks().forEach(t=>t.stop());return;}
+      const pc=create(role,cfg,display);
+      say("Creating a code…");
       await pc.setLocalDescription(await pc.createOffer());
-      await output(pc, "offer");
-      if (epoch !== session) return;
-      ui.finish.hidden = false;
-      say("Copy this Windows code into the iPad page.");
-    } else {
-      const offer = description("offer");
-      const pc = create(role, cfg);
-      await pc.setRemoteDescription(offer);
-      await pc.setLocalDescription(await pc.createAnswer());
-      await output(pc, "answer");
-      if (epoch === session) say("Copy this iPad reply back to Windows.");
+      await iceComplete(pc);
+      if(!still(id))return;
+      const pair={...await signal("create",{sdp:pc.localDescription.sdp}),role};
+      if(!still(id)){void signal("close",{code:pair.code,token:pair.token}).catch(()=>{});return;}
+      session=pair;
+      ui.code.textContent=pair.code;
+      ui['code-panel'].hidden=false;
+      say("Enter the code on your iPad.");
+      await pairingState(role,pair,id,async result=>{
+        if(result.state==="requested"&&!pair.approved){
+          ui.finish.hidden=false;
+          say("A viewer wants to connect. Allow it only if you just entered the code.");
+        }
+        if(result.state!=="answered")return false;
+        await pc.setRemoteDescription({type:"answer",sdp:result.sdp});
+        if(still(id)){
+          ui['code-panel'].hidden=true;
+          ui.finish.hidden=true;
+          if(pc.connectionState!=="connected")say("Connecting to the iPad…");
+          void signal("close",{code:pair.code,token:pair.token}).catch(()=>{});
+        }
+        return true;
+      });
+    }else{
+      const code=ui.pin.value.trim();
+      if(!/^\d{6}$/.test(code))throw new Error("Enter the six digits shown on the PC.");
+      say("Requesting access…");
+      const pair={...await signal("join",{code}),role};
+      if(!still(id))return;
+      session=pair;
+      say("Tap Allow on the PC.");
+      await pairingState(role,pair,id,async result=>{
+        if(result.state!=="approved")return false;
+        const pc=create(role,cfg);
+        say("Connecting to the PC…");
+        await pc.setRemoteDescription({type:"offer",sdp:result.sdp});
+        await pc.setLocalDescription(await pc.createAnswer());
+        await iceComplete(pc);
+        if(!still(id))return true;
+        await signal("answer",{code:pair.code,token:pair.token,sdp:pc.localDescription.sdp});
+        return true;
+      });
     }
-  } catch (error) {
-    if (epoch === session) { reset(); say(error.message || "Could not start the test."); }
-    for (const track of display?.getTracks() ?? []) track.stop();
+  }catch(error){
+    if(still(id)){reset();say(error.message||"Could not connect.");}
+    for(const track of display?.getTracks()??[])track.stop();
   }
 }
-ui.host.addEventListener("click", () => start("host"));
-ui.watch.addEventListener("click", () => start("watch"));
-ui.finish.addEventListener("click", async () => {
-  if (current?.role !== "host") return;
-  const pc = current.pc;
-  ui.finish.disabled = true;
-  try {
-    await pc.setRemoteDescription(description("answer"));
-    if (current?.pc === pc) { ui.finish.hidden = true; say("Connecting to the iPad…"); }
-  } catch (err) {
-    if (current?.pc === pc) { ui.finish.disabled = false; say(err.message || "Could not finish pairing."); }
-  }
+ui.host.addEventListener("click",()=>void start("host"));
+ui.watch.addEventListener("click",()=>void start("watch"));
+ui.pin.addEventListener("keydown",e=>{if(e.key==="Enter")void start("watch");});
+ui.finish.addEventListener("click",async()=>{
+  const pair=session;
+  if(pair?.role!=="host"||pair.approved)return;
+  ui.finish.disabled=true;
+  try{
+    await signal("approve",{code:pair.code,token:pair.token});
+    if(session!==pair)return;
+    pair.approved=true;
+    ui.finish.hidden=true;
+    ui['code-panel'].hidden=true;
+    say("Viewer approved. Connecting…");
+  }catch(e){if(session===pair){ui.finish.disabled=false;say(e.message||"Could not approve the viewer.");}}
 });
-ui.stop.addEventListener("click", reset);
-window.addEventListener("pagehide", () => {
-  reset();
-  ui["turn-pass"].value = "";
-});
+ui.stop.addEventListener("click",reset);
+window.addEventListener("pagehide",()=>{reset();ui["turn-pass"].value="";});
