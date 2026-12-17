@@ -90,7 +90,6 @@ function disarm(){
 }
 export function showViewerControls(){
   viewerConnected=true;
-  viewerButton.hidden=false;
   if(viewerButton.disabled){
     say(channel?.readyState==="open"?"On Windows, click Enable mouse and keyboard.":channel?"Connecting mouse and keyboard…":"Video only. For control, share Entire Screen from the Windows helper with one active monitor.");
   }
@@ -100,7 +99,7 @@ export function closeControls(keepLayout=false){
   viewerConnected=false;
   if(role==="viewer")wheelReady=false;
   disarm();stopHost();const old=channel;channel=null;old?.close();
-  hostButton.hidden=true;viewerButton.hidden=true;viewerButton.disabled=true;say("");
+  hostButton.hidden=true;viewerButton.disabled=true;say("");
 }
 const allowedKeys=/^(?:Key[A-Z]|Digit[0-9]|Arrow(?:Up|Down|Left|Right)|Backspace|Tab|Enter|Escape|Space|PageUp|PageDown|Home|End|Delete|ShiftLeft|ShiftRight|ControlLeft|ControlRight|Semicolon|Equal|Comma|Minus|Period|Slash|Backquote|BracketLeft|Backslash|BracketRight|Quote)$/;
 function valid(e){
@@ -114,14 +113,11 @@ function valid(e){
 export function attachControlChannel(dc, kind){
   if(channel||dc.label!=="bunny-control-v1"){dc.close();return;}
   channel=dc;role=kind;
-  if(kind==="viewer")viewerButton.disabled=true;
   const onOpen=()=>{
     if(channel!==dc)return;
     if(role==="host"){hostButton.hidden=false;say("Enable input only for the viewer you just approved.");}
     else if(viewerConnected)showViewerControls();
   };
-  dc.addEventListener("open",onOpen,{once:true});
-  if(dc.readyState==="open")onOpen();
   dc.addEventListener("close",()=>{
     if(channel!==dc)return;
     const keepViewer=role==="viewer"&&viewerConnected;
@@ -136,9 +132,11 @@ export function attachControlChannel(dc, kind){
       else if(queue.length<96)queue.push(msg);
       else stopHost();
     }
-    if(role==="viewer"&&msg?.state==="on"){wheelReady=msg.wheel===true;viewerButton.disabled=false;viewerButton.hidden=false;say("Click Take control to use your mouse and keyboard.");}
-    if(role==="viewer"&&msg?.state==="off"){wheelReady=false;disarm();viewerButton.disabled=true;if(viewerConnected)viewerButton.hidden=false;say("On Windows, click Enable mouse and keyboard to resume.");}
+    if(role==="viewer"&&msg?.state==="on"){wheelReady=msg.wheel===true;viewerButton.disabled=false;say("Click Take control to use your mouse and keyboard.");}
+    if(role==="viewer"&&msg?.state==="off"){wheelReady=false;disarm();viewerButton.disabled=true;say("On Windows, click Enable mouse and keyboard to resume.");}
   });
+  dc.addEventListener("open",onOpen,{once:true});
+  if(dc.readyState==="open")onOpen();
 }
 hostButton.addEventListener("click",async()=>{
   if(role!=="host"||channel?.readyState!=="open"||!helperReady)return;

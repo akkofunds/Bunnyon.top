@@ -1,5 +1,5 @@
-import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls, showViewerControls } from "./controls.js";
-const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","fullscreen","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
+import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls, showViewerControls } from "./controls.js?v=control-toolbar-1";
+const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","fullscreen","viewer-tools","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
 let current = null, session=null, epoch = 0, rateTimer = 0, videoTimer=0;
 const say = s => { ui.status.textContent = s; };
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
@@ -25,6 +25,7 @@ function reset(){
   ui.screen.srcObject=null;
   ui.screen.hidden=true;
   ui.fullscreen.hidden=true;
+  ui["viewer-tools"].hidden=true;
   ui.play.hidden=true;
   ui.code.textContent="";
   ui['code-panel'].hidden=true;
@@ -72,7 +73,10 @@ function create(role, cfg, display) {
     attachControlChannel(pc.createDataChannel("bunny-control-v1"),"host");
   }
   if(role==="viewer"){
-    pc.addEventListener("datachannel",e=>attachControlChannel(e.channel,"viewer"));
+    pc.addEventListener("datachannel",e=>{
+      if(current!==state){e.channel.close();return;}
+      attachControlChannel(e.channel,"viewer");
+    });
   }
   pc.addEventListener("connectionstatechange", () => {
     if (current !== state) return;
@@ -97,6 +101,8 @@ function create(role, cfg, display) {
       ui.screen.srcObject = event.streams[0] ?? new MediaStream([event.track]);
       ui.screen.hidden = false;
       ui.fullscreen.hidden = false;
+      ui["viewer-tools"].hidden = false;
+      showViewerControls();
       ui.screen.scrollIntoView({block:"nearest"});
       ui.screen.play().catch(() => {
         if(current===state){ui.play.hidden=false;say("Tap Play video on the iPad.");}
@@ -236,8 +242,8 @@ async function start(role){
   }
 }
 ui.host.addEventListener("click",()=>void start("host"));
-ui.watch.addEventListener("click",()=>void start("watch"));
-ui.pin.addEventListener("keydown",e=>{if(e.key==="Enter")void start("watch");});
+ui.watch.addEventListener("click",()=>void start("viewer"));
+ui.pin.addEventListener("keydown",e=>{if(e.key==="Enter")void start("viewer");});
 ui.finish.addEventListener("click",async()=>{
   const pair=session;
   if(pair?.role!=="host"||pair.approved||pair.approving||!pair.requestId)return;
