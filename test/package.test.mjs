@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile, readdir} from "node:fs/promises";
 
 test("Vercel publishes the video test as the only homepage", async () => {
-  const config = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
+  const config = JSON.parse(await readFile(new URL("../vercel.legacy.json", import.meta.url), "utf8"));
   assert.equal(config.outputDirectory, "stream-site");
   assert.equal(config.buildCommand, null);
   assert.deepEqual(config.regions, ["iad1"]);
