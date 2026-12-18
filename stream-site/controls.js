@@ -3,8 +3,57 @@ export let localToken="";
 const get=id=>document.getElementById(id);
 const hostButton=get("local-control"), panel=get("video-panel"), video=get("screen"), note=get("control-note");
 let channel, role, permitted=false, armed=false, helperReady=false, timer, queue=[], busy=false, generation=0;
-let lastMove=0, lastFlush=0, viewerConnected=false, wheelReady=false;
+let lastFlush=0, viewerConnected=false, wheelReady=false;
 let scrollRemainder=0, viewerGranted=false, captureIntent=0, watching=false, extraKeys=false, lockVersion=0;
+let relativeReady=false, gameMouse=false, motionFrame=0, motionSince=0, moveX=0, moveY=0, latestMove=null;
+const maxDelta=768;
+const clampDelta=n=>Math.max(-maxDelta,Math.min(maxDelta,Math.trunc(n)));
+function clearMotion(){
+  if(motionFrame)cancelAnimationFrame(motionFrame);
+  motionFrame=0;motionSince=0;moveX=moveY=0;latestMove=null;
+}
+function queueMotion(event){
+  if(event.kind==="relative"){moveX=clampDelta(moveX+event.dx);moveY=clampDelta(moveY+event.dy);}
+  else latestMove=event;
+  if(!motionFrame){motionSince=performance.now();motionFrame=requestAnimationFrame(flushMotion);}
+}
+function flushMotion(now,force=false){
+  if(motionFrame)cancelAnimationFrame(motionFrame);
+  motionFrame=0;
+  if(!armed){clearMotion();return;}
+  if((channel?.bufferedAmount??0)>2048&&!force){
+    if(now-motionSince<90)motionFrame=requestAnimationFrame(flushMotion);
+    else clearMotion();
+    return;
+  }
+  const event=gameMouse?(moveX||moveY?{kind:"relative",dx:moveX,dy:moveY}:null):latestMove;
+  clearMotion();
+  if(event)send(event,!force);
+}
+function exitGameMouse(){
+  gameMouse=false;clearMotion();
+  if(document.pointerLockElement===video)document.exitPointerLock?.();
+}
+async function toggleGameMouse(){
+  if(!armed||!isFullscreen())return;
+  if(gameMouse){exitGameMouse();say("Desktop mouse. Shift-click the stream for game mouse.");return;}
+  if(!relativeReady){say("Game mouse needs the updated Windows helper.");return;}
+  if(!video.requestPointerLock){say("This browser doesn’t support game mouse. Try Chrome or Edge on a computer.");return;}
+  try{await video.requestPointerLock({unadjustedMovement:true});}
+  catch{
+    try{await video.requestPointerLock();}
+    catch{say("Mouse lock was blocked. Shift-click the stream to try again.");}
+  }
+}
+document.addEventListener("pointerlockchange",()=>{
+  if(document.pointerLockElement===video){
+    if(!armed||!relativeReady||!isFullscreen()){exitGameMouse();return;}
+    clearMotion();gameMouse=true;
+    say("Game mouse on. Esc releases input.");
+  }else if(gameMouse){
+    gameMouse=false;clearMotion();watching=false;disarm();showViewerControls();
+  }
+});
 function isFullscreen(){return document.fullscreenElement===panel||document.webkitFullscreenElement===panel;}
 function exitFullscreen(){
   if(!isFullscreen())return;
@@ -32,6 +81,7 @@ if(LOCAL){
     helperReady=Boolean(localToken&&data.singleMonitor===true);
     wheelReady=data.wheel===true;
     extraKeys=data.extraKeys===true;
+    relativeReady=data.relativeMouse===true;
     if(!helperReady)say("To use mouse and keyboard, leave only one Windows monitor active.");
   }).catch(()=>say("Can't reach the Windows helper."));
 }
@@ -47,7 +97,7 @@ export function canHostControl(track){
   }
   return true;
 }
-function notify(state){if(channel?.readyState==="open")channel.send(JSON.stringify({state,wheel:state==="on"&&wheelReady,extraKeys:state==="on"&&extraKeys}));}
+function notify(state){if(channel?.readyState==="open")channel.send(JSON.stringify({state,wheel:state==="on"&&wheelReady,extraKeys:state==="on"&&extraKeys,relativeMouse:state==="on"&&relativeReady}));}
 async function flush(stamp){
   if(!permitted||stamp!==generation||busy)return;
   if(!queue.length&&Date.now()-lastFlush<850)return;
@@ -79,7 +129,7 @@ function send(event,bestEffort=false){
 function disarm(){
   ++captureIntent;
   const wasArmed=armed;
-  armed=false;scrollRemainder=0;video.controls=false;
+  armed=false;scrollRemainder=0;video.controls=false;exitGameMouse();
   panel.classList.remove("remote-input");
   if(wasArmed){
     send({kind:"release"});
@@ -90,7 +140,7 @@ function disarm(){
 function armFullscreen(){
   if(!watching||armed||!viewerGranted||role!=="viewer"||channel?.readyState!=="open"||!isFullscreen())return;
   armed=true;panel.classList.add("remote-input");panel.focus();
-  say("Press Esc to exit fullscreen and release control.");
+  say(relativeReady?"Shift-click for game mouse. Esc releases control.":"Press Esc to exit fullscreen and release control.");
   const keyboard=globalThis.navigator?.keyboard;
   if(keyboard?.lock){
     // Leave Escape and platform shortcuts to the viewer as an exit path.
@@ -121,7 +171,7 @@ async function openFullscreen(){
   watching=true;
   if(viewerGranted)armFullscreen();else showViewerControls();
 }
-video.addEventListener("click",openFullscreen);
+video.addEventListener("click",e=>armed&&e?.shiftKey?toggleGameMouse():openFullscreen());
 panel.addEventListener("keydown",e=>{
   if(e.target===panel&&!isFullscreen()&&(e.key==="Enter"||e.key===" ")){e.preventDefault();void openFullscreen();}
 });
@@ -133,7 +183,7 @@ export function showViewerControls(){
 export function closeControls(keepLayout=false){
   if(viewerConnected&&!keepLayout)exitFullscreen();
   viewerConnected=false;
-  if(role==="viewer"){wheelReady=false;extraKeys=false;viewerGranted=false;watching=false;}
+  if(role==="viewer"){wheelReady=false;extraKeys=false;relativeReady=false;viewerGranted=false;watching=false;}
   disarm();stopHost();const old=channel;channel=null;old?.close();
   hostButton.hidden=true;say("");
 }
@@ -142,6 +192,7 @@ const extendedKeys=/^(?:F(?:[1-9]|1[0-2])|Alt(?:Left|Right)|Insert|CapsLock|Nump
 function keyAllowed(code){return allowedKeys.test(code)||(extraKeys&&extendedKeys.test(code));}
 function valid(e){
   if(!e||typeof e!=="object")return false;
+  if(e.kind==="relative")return relativeReady&&Number.isInteger(e.dx)&&Number.isInteger(e.dy)&&Math.abs(e.dx)<=maxDelta&&Math.abs(e.dy)<=maxDelta&&(e.dx!==0||e.dy!==0);
   if(e.kind==="move")return Number.isFinite(e.x)&&Number.isFinite(e.y)&&e.x>=0&&e.x<=1&&e.y>=0&&e.y<=1;
   if(e.kind==="key")return typeof e.code==="string"&&keyAllowed(e.code)&&typeof e.down==="boolean";
   if(e.kind==="button")return Number.isInteger(e.button)&&e.button>=0&&e.button<=2&&typeof e.down==="boolean";
@@ -166,17 +217,20 @@ export function attachControlChannel(dc, kind){
     if(channel!==dc||typeof e.data!=="string"||e.data.length>500)return;
     let msg;try{msg=JSON.parse(e.data);}catch{return;}
     if(role==="host"&&permitted&&valid(msg)){
-      if(msg.kind==="move"&&queue.at(-1)?.kind==="move")queue[queue.length-1]=msg;
-      else if(queue.length<96)queue.push(msg);
+      const last=queue.at(-1);
+      if(msg.kind==="move"&&last?.kind==="move")queue[queue.length-1]=msg;
+      else if(msg.kind==="relative"&&last?.kind==="relative"){
+        last.dx=clampDelta(last.dx+msg.dx);last.dy=clampDelta(last.dy+msg.dy);
+      }else if(queue.length<96)queue.push(msg);
       else{stopHost();return;}
       void flush(generation);
     }
     if(role==="viewer"&&msg?.state==="on"){
-      wheelReady=msg.wheel===true;extraKeys=msg.extraKeys===true;viewerGranted=true;
+      wheelReady=msg.wheel===true;extraKeys=msg.extraKeys===true;relativeReady=msg.relativeMouse===true;viewerGranted=true;
       if(watching&&isFullscreen())armFullscreen();else showViewerControls();
     }
     if(role==="viewer"&&msg?.state==="off"){
-      wheelReady=false;extraKeys=false;viewerGranted=false;watching=false;disarm();showViewerControls();
+      wheelReady=false;extraKeys=false;relativeReady=false;viewerGranted=false;watching=false;disarm();showViewerControls();
     }
   });
   dc.addEventListener("open",onOpen,{once:true});
@@ -204,33 +258,44 @@ function position(e){
   return {kind:"move",x,y};
 }
 video.addEventListener("pointermove",e=>{
-  if(!armed||performance.now()-lastMove<8)return;
-  const loc=position(e);if(loc){lastMove=performance.now();send(loc,true);}
+  if(!armed||gameMouse)return;
+  const loc=position(e);if(loc)queueMotion(loc);
+});
+document.addEventListener("mousemove",e=>{
+  if(!armed||!gameMouse||document.pointerLockElement!==video)return;
+  const dx=e.movementX,dy=e.movementY;
+  if(Number.isFinite(dx)&&Number.isFinite(dy)&&(dx||dy))queueMotion({kind:"relative",dx,dy});
 });
 video.addEventListener("pointerdown",e=>{
   if(!armed||e.button<0||e.button>2)return;
-  const loc=position(e);if(!loc)return;
-  e.preventDefault();panel.focus();video.setPointerCapture(e.pointerId);
-  send(loc);send({kind:"button",button:e.button,down:true});
+  if(e.button===0&&e.shiftKey){e.preventDefault();return;}
+  const loc=gameMouse?null:position(e);if(!gameMouse&&!loc)return;
+  e.preventDefault();panel.focus();
+  if(!gameMouse)video.setPointerCapture(e.pointerId);
+  flushMotion(performance.now(),true);
+  if(loc)send(loc);
+  send({kind:"button",button:e.button,down:true});
 });
 video.addEventListener("pointerup",e=>{
   if(!armed||e.button<0||e.button>2)return;
-  e.preventDefault();const loc=position(e);if(loc)send(loc);
+  e.preventDefault();
+  flushMotion(performance.now(),true);
+  const loc=gameMouse||e.shiftKey?null:position(e);if(loc)send(loc);
   send({kind:"button",button:e.button,down:false});
 });
 video.addEventListener("pointercancel",()=>{if(armed)send({kind:"release"});});
 video.addEventListener("contextmenu",e=>{if(armed)e.preventDefault();});
 video.addEventListener("wheel",e=>{
   if(!armed||!wheelReady||!Number.isFinite(e.deltaY)||!e.deltaY)return;
-  const loc=position(e);
-  if(!loc)return;
+  const loc=gameMouse?null:position(e);
+  if(!gameMouse&&!loc)return;
   e.preventDefault();
   const threshold=e.deltaMode===0?40:e.deltaMode===1?3:1;
   scrollRemainder+=e.deltaY/threshold;
   const steps=Math.trunc(scrollRemainder);
   if(!steps)return;
   scrollRemainder-=steps;
-  send(loc);
+  if(loc)send(loc);
   send({kind:"wheel",steps:-Math.sign(steps)*Math.min(3,Math.abs(steps))});
 },{passive:false});
 panel.addEventListener("keydown",e=>{
