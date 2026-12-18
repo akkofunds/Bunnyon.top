@@ -81,6 +81,10 @@ var keys = map[string]uint16{
 	"Backspace": 8, "Tab": 9, "Enter": 13, "Escape": 27, "Space": 32,
 	"PageUp": 33, "PageDown": 34, "End": 35, "Home": 36, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40,
 	"Delete": 46, "ShiftLeft": 160, "ShiftRight": 161, "ControlLeft": 162, "ControlRight": 163,
+	"F1": 112, "F2": 113, "F3": 114, "F4": 115, "F5": 116, "F6": 117, "F7": 118, "F8": 119, "F9": 120, "F10": 121, "F11": 122, "F12": 123,
+	"AltLeft": 164, "AltRight": 165, "Insert": 45, "CapsLock": 20,
+	"Numpad0": 96, "Numpad1": 97, "Numpad2": 98, "Numpad3": 99, "Numpad4": 100, "Numpad5": 101, "Numpad6": 102, "Numpad7": 103, "Numpad8": 104, "Numpad9": 105,
+	"NumpadAdd": 107, "NumpadSubtract": 109, "NumpadMultiply": 106, "NumpadDivide": 111, "NumpadDecimal": 110, "NumpadEnter": 13,
 	"Semicolon": 186, "Equal": 187, "Comma": 188, "Minus": 189, "Period": 190, "Slash": 191, "Backquote": 192, "BracketLeft": 219, "Backslash": 220, "BracketRight": 221, "Quote": 222,
 }
 
@@ -92,7 +96,7 @@ func keyboard(code string, down bool) bool {
 	i := rawInput{Kind: 1}
 	binary.LittleEndian.PutUint16(i.Data[0:], v)
 	var flags uint32
-	if (v >= 33 && v <= 40) || v == 46 || v == 163 {
+	if (v >= 33 && v <= 40) || v == 45 || v == 46 || v == 111 || v == 163 || v == 165 || code == "NumpadEnter" {
 		flags |= 1
 	}
 	if !down {
@@ -231,7 +235,7 @@ func main() {
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]any{"token": secret, "singleMonitor": singleMonitor(), "wheel": true})
+				json.NewEncoder(w).Encode(map[string]any{"token": secret, "singleMonitor": singleMonitor(), "wheel": true, "extraKeys": true})
 				return
 			}
 			switch r.URL.Path {

@@ -1,39 +1,21 @@
 export const LOCAL = location.protocol==="http:"&&location.hostname==="127.0.0.1";
 export let localToken="";
 const get=id=>document.getElementById(id);
-const hostButton=get("local-control"), viewerButton=get("take-control"), panel=get("video-panel"), video=get("screen"), note=get("control-note");
+const hostButton=get("local-control"), panel=get("video-panel"), video=get("screen"), note=get("control-note");
 let channel, role, permitted=false, armed=false, helperReady=false, timer, queue=[], busy=false, generation=0;
 let lastMove=0, lastFlush=0, viewerConnected=false, wheelReady=false;
-const fullscreenButton=get("fullscreen");
-let wasFullscreen=false, scrollRemainder=0;
-function isFullscreen(){return document.fullscreenElement===panel||panel.classList.contains("viewer-expanded");}
-function syncFullscreen(){
-  const active=isFullscreen();
-  fullscreenButton.textContent=active?"Exit fullscreen":"Fullscreen";
-  fullscreenButton.setAttribute("aria-pressed",String(active));
-  if(wasFullscreen&&!active)disarm();
-  wasFullscreen=active;
-}
+let scrollRemainder=0, viewerGranted=false, captureIntent=0, watching=false, extraKeys=false, lockVersion=0;
+function isFullscreen(){return document.fullscreenElement===panel||document.webkitFullscreenElement===panel;}
 function exitFullscreen(){
-  panel.classList.remove("viewer-expanded");
-  document.body.classList.remove("viewer-no-scroll");
-  if(document.fullscreenElement===panel)void document.exitFullscreen().catch(()=>{});
-  syncFullscreen();
+  if(!isFullscreen())return;
+  const exit=document.exitFullscreen??document.webkitExitFullscreen;
+  if(exit)try{Promise.resolve(exit.call(document)).catch(()=>{});}catch{}
 }
-fullscreenButton.addEventListener("click",async()=>{
-  if(isFullscreen()){exitFullscreen();return;}
-  if(panel.requestFullscreen){
-    try{await panel.requestFullscreen();}catch{}
-  }
-  if(video.hidden){exitFullscreen();return;}
-  if(document.fullscreenElement!==panel){
-    panel.classList.add("viewer-expanded");
-    document.body.classList.add("viewer-no-scroll");
-  }
-  syncFullscreen();
-  panel.focus();
-});
+function syncFullscreen(){
+  if(!isFullscreen()){watching=false;if(armed){disarm();if(viewerConnected)showViewerControls();}}
+}
 document.addEventListener("fullscreenchange",syncFullscreen);
+document.addEventListener("webkitfullscreenchange",syncFullscreen);
 const say=s=>{note.textContent=s;};
 async function local(path,body=[]){
   const response=await fetch(path,{method:"POST",mode:"same-origin",headers:{"Content-Type":"application/json","X-Bunny-Local":localToken},body:JSON.stringify(body),cache:"no-store",signal:AbortSignal.timeout(2000)});
@@ -49,6 +31,7 @@ if(LOCAL){
     localToken=typeof data.token==="string"?data.token:"";
     helperReady=Boolean(localToken&&data.singleMonitor===true);
     wheelReady=data.wheel===true;
+    extraKeys=data.extraKeys===true;
     if(!helperReady)say("To use mouse and keyboard, leave only one Windows monitor active.");
   }).catch(()=>say("Can't reach the Windows helper."));
 }
@@ -64,7 +47,7 @@ export function canHostControl(track){
   }
   return true;
 }
-function notify(state){if(channel?.readyState==="open")channel.send(JSON.stringify({state,wheel:state==="on"&&wheelReady}));}
+function notify(state){if(channel?.readyState==="open")channel.send(JSON.stringify({state,wheel:state==="on"&&wheelReady,extraKeys:state==="on"&&extraKeys}));}
 async function flush(stamp){
   if(!permitted||stamp!==generation||busy)return;
   if(!queue.length&&Date.now()-lastFlush<850)return;
@@ -72,7 +55,12 @@ async function flush(stamp){
   const events=queue.splice(0,24);
   try{await local("/local/input",events);}
   catch(e){if(stamp===generation){stopHost();say(e.message);}}
-  finally{if(stamp===generation)busy=false;}
+  finally{
+    if(stamp===generation){
+      busy=false;
+      if(queue.length)queueMicrotask(()=>void flush(stamp));
+    }
+  }
 }
 function stopHost(){
   ++generation;permitted=false;queue=[];busy=false;clearInterval(timer);
@@ -80,32 +68,82 @@ function stopHost(){
   hostButton.textContent="Enable mouse and keyboard";
   notify("off");
 }
-function send(event){
-  if(channel?.readyState!=="open"||channel.bufferedAmount>24000)return;
-  channel.send(JSON.stringify(event));
+function send(event,bestEffort=false){
+  const dc=channel;
+  if(dc?.readyState!=="open"||(bestEffort&&dc.bufferedAmount>2048))return;
+  // Never silently drop a key-up or mouse-up. If the reliable queue backs up,
+  // closing the input channel releases all held inputs without stopping video.
+  if(dc.bufferedAmount>24000){dc.close();return;}
+  try{dc.send(JSON.stringify(event));}catch{dc.close();}
 }
 function disarm(){
-  if(armed)send({kind:"release"});
-  armed=false;scrollRemainder=0;video.controls=true;viewerButton.textContent="Take control";
+  ++captureIntent;
+  const wasArmed=armed;
+  armed=false;scrollRemainder=0;video.controls=false;
+  panel.classList.remove("remote-input");
+  if(wasArmed){
+    send({kind:"release"});
+    ++lockVersion;
+    globalThis.navigator?.keyboard?.unlock?.();
+  }
 }
+function armFullscreen(){
+  if(!watching||armed||!viewerGranted||role!=="viewer"||channel?.readyState!=="open"||!isFullscreen())return;
+  armed=true;panel.classList.add("remote-input");panel.focus();
+  say("Press Esc to exit fullscreen and release control.");
+  const keyboard=globalThis.navigator?.keyboard;
+  if(keyboard?.lock){
+    // Leave Escape and platform shortcuts to the viewer as an exit path.
+    const stamp=++lockVersion;
+    const keys=["Tab","Backspace","Space","ArrowUp","ArrowDown","ArrowLeft","ArrowRight",...(extraKeys?["F1","F2","F3","F4","F6","F7","F8","F9","F10"]:[])];
+    try{Promise.resolve(keyboard.lock(keys)).then(()=>{if(stamp!==lockVersion&&!armed)keyboard.unlock();}).catch(()=>{});}catch{}
+  }
+}
+async function openFullscreen(){
+  if(video.hidden||!video.videoWidth||armed)return;
+  if(!viewerConnected)return;
+  const stamp=++captureIntent;
+  if(!isFullscreen()){
+    const request=panel.requestFullscreen??panel.webkitRequestFullscreen;
+    if(!request){say("This browser doesn’t support interactive fullscreen. Try Chrome or Edge on a computer.");return;}
+    try{await request.call(panel);}catch{
+      say("Fullscreen was blocked. Click the stream again or open it in a regular browser tab.");return;
+    }
+    if(!isFullscreen()){
+      if(panel.webkitRequestFullscreen&&!panel.requestFullscreen){
+        // Older Safari reports entry asynchronously.
+        setTimeout(()=>{if(stamp===captureIntent&&isFullscreen())openFullscreen();},350);
+      }else say("Your browser didn’t enter fullscreen. No remote input is active.");
+      return;
+    }
+  }
+  if(stamp!==captureIntent||!viewerConnected)return;
+  watching=true;
+  if(viewerGranted)armFullscreen();else showViewerControls();
+}
+video.addEventListener("click",openFullscreen);
+panel.addEventListener("keydown",e=>{
+  if(e.target===panel&&!isFullscreen()&&(e.key==="Enter"||e.key===" ")){e.preventDefault();void openFullscreen();}
+});
 export function showViewerControls(){
   viewerConnected=true;
-  if(viewerButton.disabled){
-    say(channel?.readyState==="open"?"On Windows, click Enable mouse and keyboard.":channel?"Connecting mouse and keyboard…":"Video only. For control, share Entire Screen from the Windows helper with one active monitor.");
-  }
+  if(armed)return;
+  say(viewerGranted?"Click the stream for fullscreen control.":channel?.readyState==="open"?"On Windows, click Enable mouse and keyboard.":channel?"Connecting mouse and keyboard…":"Video only. For control, share Entire Screen from the Windows helper with one active monitor.");
 }
 export function closeControls(keepLayout=false){
   if(viewerConnected&&!keepLayout)exitFullscreen();
   viewerConnected=false;
-  if(role==="viewer")wheelReady=false;
+  if(role==="viewer"){wheelReady=false;extraKeys=false;viewerGranted=false;watching=false;}
   disarm();stopHost();const old=channel;channel=null;old?.close();
-  hostButton.hidden=true;viewerButton.disabled=true;say("");
+  hostButton.hidden=true;say("");
 }
 const allowedKeys=/^(?:Key[A-Z]|Digit[0-9]|Arrow(?:Up|Down|Left|Right)|Backspace|Tab|Enter|Escape|Space|PageUp|PageDown|Home|End|Delete|ShiftLeft|ShiftRight|ControlLeft|ControlRight|Semicolon|Equal|Comma|Minus|Period|Slash|Backquote|BracketLeft|Backslash|BracketRight|Quote)$/;
+const extendedKeys=/^(?:F(?:[1-9]|1[0-2])|Alt(?:Left|Right)|Insert|CapsLock|Numpad(?:[0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter))$/;
+function keyAllowed(code){return allowedKeys.test(code)||(extraKeys&&extendedKeys.test(code));}
 function valid(e){
   if(!e||typeof e!=="object")return false;
   if(e.kind==="move")return Number.isFinite(e.x)&&Number.isFinite(e.y)&&e.x>=0&&e.x<=1&&e.y>=0&&e.y<=1;
-  if(e.kind==="key")return typeof e.code==="string"&&allowedKeys.test(e.code)&&typeof e.down==="boolean";
+  if(e.kind==="key")return typeof e.code==="string"&&keyAllowed(e.code)&&typeof e.down==="boolean";
   if(e.kind==="button")return Number.isInteger(e.button)&&e.button>=0&&e.button<=2&&typeof e.down==="boolean";
   if(e.kind==="wheel")return wheelReady&&Number.isInteger(e.steps)&&Math.abs(e.steps)>=1&&Math.abs(e.steps)<=3;
   return e.kind==="release";
@@ -130,10 +168,16 @@ export function attachControlChannel(dc, kind){
     if(role==="host"&&permitted&&valid(msg)){
       if(msg.kind==="move"&&queue.at(-1)?.kind==="move")queue[queue.length-1]=msg;
       else if(queue.length<96)queue.push(msg);
-      else stopHost();
+      else{stopHost();return;}
+      void flush(generation);
     }
-    if(role==="viewer"&&msg?.state==="on"){wheelReady=msg.wheel===true;viewerButton.disabled=false;say("Click Take control to use your mouse and keyboard.");}
-    if(role==="viewer"&&msg?.state==="off"){wheelReady=false;disarm();viewerButton.disabled=true;say("On Windows, click Enable mouse and keyboard to resume.");}
+    if(role==="viewer"&&msg?.state==="on"){
+      wheelReady=msg.wheel===true;extraKeys=msg.extraKeys===true;viewerGranted=true;
+      if(watching&&isFullscreen())armFullscreen();else showViewerControls();
+    }
+    if(role==="viewer"&&msg?.state==="off"){
+      wheelReady=false;extraKeys=false;viewerGranted=false;watching=false;disarm();showViewerControls();
+    }
   });
   dc.addEventListener("open",onOpen,{once:true});
   if(dc.readyState==="open")onOpen();
@@ -145,18 +189,11 @@ hostButton.addEventListener("click",async()=>{
   try{
     await local("/local/enable");
     if(mine!==generation){void local("/local/stop").catch(()=>{});return;}
-    permitted=true;timer=setInterval(()=>void flush(mine),34);
+    permitted=true;timer=setInterval(()=>void flush(mine),850);
     hostButton.textContent="Disable mouse and keyboard";notify("on");
     say("Remote input is on. Use Disable or Pause/Break to stop.");
   }catch(e){if(mine===generation){stopHost();say(e.message);}}
   finally{hostButton.disabled=false;}
-});
-viewerButton.addEventListener("click",()=>{
-  if(role!=="viewer"||channel?.readyState!=="open"||viewerButton.disabled)return;
-  if(armed){disarm();return;}
-  if(!video.videoWidth){say("Wait for the video to start.");return;}
-  armed=true;video.controls=false;viewerButton.textContent="Release control";panel.focus();
-  say("Control is on. Press Escape or click outside the video to release.");
 });
 function position(e){
   const r=video.getBoundingClientRect(), w=video.videoWidth, h=video.videoHeight;
@@ -167,8 +204,8 @@ function position(e){
   return {kind:"move",x,y};
 }
 video.addEventListener("pointermove",e=>{
-  if(!armed||performance.now()-lastMove<25)return;
-  const loc=position(e);if(loc){lastMove=performance.now();send(loc);}
+  if(!armed||performance.now()-lastMove<8)return;
+  const loc=position(e);if(loc){lastMove=performance.now();send(loc,true);}
 });
 video.addEventListener("pointerdown",e=>{
   if(!armed||e.button<0||e.button>2)return;
@@ -197,16 +234,15 @@ video.addEventListener("wheel",e=>{
   send({kind:"wheel",steps:-Math.sign(steps)*Math.min(3,Math.abs(steps))});
 },{passive:false});
 panel.addEventListener("keydown",e=>{
-  if(e.key==="Escape"&&panel.classList.contains("viewer-expanded")){e.preventDefault();exitFullscreen();return;}
+  if(e.key==="Escape"&&isFullscreen()){e.preventDefault();watching=false;disarm();exitFullscreen();return;}
   if(!armed)return;
-  if(e.key==="Escape"){e.preventDefault();disarm();return;}
-  if(e.metaKey||e.altKey||!allowedKeys.test(e.code))return;
+  if(e.isComposing||e.metaKey||(!extraKeys&&e.altKey)||!keyAllowed(e.code))return;
   e.preventDefault();if(!e.repeat)send({kind:"key",code:e.code,down:true});
 });
 panel.addEventListener("keyup",e=>{
-  if(!armed||!allowedKeys.test(e.code))return;
+  if(!armed||!keyAllowed(e.code))return;
   e.preventDefault();send({kind:"key",code:e.code,down:false});
 });
-panel.addEventListener("focusout",e=>{if(!panel.contains(e.relatedTarget))disarm();});
-window.addEventListener("blur",()=>{if(armed)disarm();});
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&armed)disarm();});
+panel.addEventListener("focusout",e=>{if(!panel.contains(e.relatedTarget)){watching=false;if(armed){disarm();showViewerControls();}}});
+window.addEventListener("blur",()=>{watching=false;if(armed){disarm();showViewerControls();}});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){watching=false;if(armed){disarm();showViewerControls();}}});

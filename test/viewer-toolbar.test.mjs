@@ -4,8 +4,8 @@ import fs from "node:fs";
 import vm from "node:vm";
 const src=fs.readFileSync(new URL("../stream-site/stream-test.js",import.meta.url),"utf8").replace(/^import[^\n]+\n/, "");
 const html=fs.readFileSync(new URL("../stream-site/index.html",import.meta.url),"utf8");
-test("video track reveals both controls even before the connected event",()=>{
-  assert.match(html,/<div id="viewer-tools" hidden>\s*<button id="take-control" type="button" disabled>/);
+test("video track presents click-to-control even before the connected event",()=>{
+  assert.doesNotMatch(html,/id="(?:viewer-tools|take-control|fullscreen)"/);
   const nodes=new Map();
   const get=id=>{
     if(!nodes.has(id))nodes.set(id,{hidden:true,value:"",textContent:"",addEventListener(){}});
@@ -23,10 +23,9 @@ test("video track reveals both controls even before the connected event",()=>{
     showViewerControls(){controls++;}
   });
   run.create("viewer",{});
-  assert.equal(get("viewer-tools").hidden,true);
+  assert.equal(screen.hidden,true);
   events.track({track:{kind:"video"},streams:[{}]});
-  assert.equal(get("viewer-tools").hidden,false);
-  assert.equal(get("fullscreen").hidden,false);
+  assert.equal(screen.hidden,false);
   assert.equal(controls,1);
 });
 

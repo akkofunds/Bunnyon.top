@@ -1,5 +1,5 @@
-import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls, showViewerControls } from "./controls.js?v=control-toolbar-1";
-const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","fullscreen","viewer-tools","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
+import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls, showViewerControls } from "./controls.js?v=fullscreen-input-1";
+const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
 let current = null, session=null, epoch = 0, rateTimer = 0, videoTimer=0;
 const say = s => { ui.status.textContent = s; };
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
@@ -24,8 +24,6 @@ function reset(){
   if(pair?.role==="host")void signal("close",{code:pair.code,token:pair.token}).catch(()=>{});
   ui.screen.srcObject=null;
   ui.screen.hidden=true;
-  ui.fullscreen.hidden=true;
-  ui["viewer-tools"].hidden=true;
   ui.play.hidden=true;
   ui.code.textContent="";
   ui['code-panel'].hidden=true;
@@ -56,14 +54,25 @@ async function tuneSender(sender){
     parameters.degradationPreference = "maintain-framerate";
     const {width=0,height=0}=sender.track?.getSettings()??{};
     const scale=Math.max(1,width/gamingCapture.width.max,height/gamingCapture.height.max);
-    if(scale>1)for(const encoding of parameters.encodings)encoding.scaleResolutionDownBy=Math.max(scale,encoding.scaleResolutionDownBy??1);
+    for(const encoding of parameters.encodings){
+      encoding.maxFramerate=gamingCapture.frameRate.max;
+      if(scale>1)encoding.scaleResolutionDownBy=Math.max(scale,encoding.scaleResolutionDownBy??1);
+    }
     await sender.setParameters(parameters);
   } catch {}
 }
-function tuneReceiver(receiver){
+function tuneReceiver(receiver,target=20){
   try {
-    if (receiver && "jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 20;
+    if (receiver && "jitterBufferTarget" in receiver) receiver.jitterBufferTarget = target;
   } catch {}
+}
+// Only add a little buffer when repeated packet timing variation warrants it.
+function receiverTarget(jitterMs,current){
+  if(!Number.isFinite(jitterMs)||jitterMs<0)return current;
+  if(jitterMs>22)return 48;
+  if(jitterMs>11)return current===48?48:30;
+  if(jitterMs<7)return 16;
+  return current===48?30:current;
 }
 function create(role, cfg, display) {
   const pc = new RTCPeerConnection(cfg);
@@ -100,20 +109,23 @@ function create(role, cfg, display) {
       tuneReceiver(event.receiver);
       ui.screen.srcObject = event.streams[0] ?? new MediaStream([event.track]);
       ui.screen.hidden = false;
-      ui.fullscreen.hidden = false;
-      ui["viewer-tools"].hidden = false;
       showViewerControls();
       ui.screen.scrollIntoView({block:"nearest"});
       ui.screen.play().catch(() => {
         if(current===state){ui.play.hidden=false;say("Tap Play video on the iPad.");}
       });
-      let previous;
+      let previous, jitterMs, target=20;
       rateTimer = setInterval(async () => {
         if (current !== state || pc.connectionState !== "connected") return;
         const report = await pc.getStats().catch(() => null);
         if (current !== state) return;
         for (const v of report?.values() ?? []) {
           if (v.type !== "inbound-rtp" || (v.kind ?? v.mediaType) !== "video") continue;
+          if (Number.isFinite(v.jitter)&&v.jitter>=0){
+            jitterMs=jitterMs===undefined?v.jitter*1000:0.7*jitterMs+0.3*v.jitter*1000;
+            const next=receiverTarget(jitterMs,target);
+            if(next!==target){target=next;tuneReceiver(event.receiver,target);}
+          }
           if (previous && v.timestamp > previous.time && Number.isFinite(v.framesDecoded)) {
             const fps = Math.max(0, Math.round((v.framesDecoded - previous.frames) * 1000 / (v.timestamp - previous.time)));
             const samples = v.jitterBufferEmittedCount - previous.samples;
@@ -181,7 +193,7 @@ async function start(role){
     if(role==="host"){
       if(LOCAL&&!localToken)throw new Error("Wait for the Windows helper to load.");
       if(!navigator.mediaDevices?.getDisplayMedia)throw new Error("Use Chrome or Edge on the Windows PC to share.");
-      display=await navigator.mediaDevices.getDisplayMedia({video:{...gamingCapture,...(LOCAL?{displaySurface:"monitor"}:{})},audio:false});
+      display=await navigator.mediaDevices.getDisplayMedia({video:{...gamingCapture,cursor:"always",...(LOCAL?{displaySurface:"monitor"}:{})},audio:false});
       if(!still(id)){display.getTracks().forEach(t=>t.stop());return;}
       const pc=create(role,cfg,display);
       say("Creating a code…");
