@@ -3,8 +3,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bunnyon.top • Stream test</title>
-<link rel="stylesheet" href="/stream-test.css">
-<script type="module" src="/stream-test.js?v=control-toolbar-1"></script>
+<link rel="stylesheet" href="/stream-test.css?v=fullscreen-input-1">
+<script type="module" src="/stream-test.js?v=fullscreen-input-1"></script>
 <main>
   <h1>Stream test</h1>
   <p>Share on your PC and enter its code on the viewing device.</p>
@@ -24,13 +24,9 @@
   <button id="stop" type="button">Stop / reset</button>
   <p id="status" role="status" aria-live="polite">Ready to pair.</p>
   <button id="local-control" type="button" hidden>Enable mouse and keyboard</button>
-  <div id="video-panel" tabindex="0" aria-label="PC video">
-    <div id="viewer-tools" hidden>
-      <button id="take-control" type="button" disabled>Take control</button>
-      <button id="fullscreen" type="button" hidden aria-pressed="false">Fullscreen</button>
-    </div>
-    <p id="control-note" role="status" aria-live="polite"></p>
-    <video id="screen" controls autoplay muted playsinline hidden></video>
+  <div id="video-panel" tabindex="0" aria-label="PC video. Select the stream to enter fullscreen.">
+     <p id="control-note" role="status" aria-live="polite"></p>
+    <video id="screen" autoplay muted playsinline hidden></video>
   </div>
   <button id="play" type="button" hidden>Play video</button>
   <details>
