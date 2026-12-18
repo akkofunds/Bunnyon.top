@@ -1,5 +1,6 @@
-import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls, showViewerControls } from "./controls.js?v=fullscreen-input-1";
-const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
+import { LOCAL, localToken, canHostControl, attachControlChannel, closeControls, showViewerControls } from "./controls.js?v=game-mouse-1";
+const diagnosticsEnabled=typeof location!=="undefined"&&new URLSearchParams(location.search).get("stats")==="1";
+const ui = Object.fromEntries(["host","watch","finish","stop","pin","code-panel","code","screen","status","play","stream-stats","turn-url","turn-user","turn-pass"].map(id => [id, document.getElementById(id)]));
 let current = null, session=null, epoch = 0, rateTimer = 0, videoTimer=0;
 const say = s => { ui.status.textContent = s; };
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
@@ -24,6 +25,8 @@ function reset(){
   if(pair?.role==="host")void signal("close",{code:pair.code,token:pair.token}).catch(()=>{});
   ui.screen.srcObject=null;
   ui.screen.hidden=true;
+  ui["stream-stats"].hidden=true;
+  ui["stream-stats"].textContent="";
   ui.play.hidden=true;
   ui.code.textContent="";
   ui['code-panel'].hidden=true;
@@ -109,6 +112,8 @@ function create(role, cfg, display) {
       tuneReceiver(event.receiver);
       ui.screen.srcObject = event.streams[0] ?? new MediaStream([event.track]);
       ui.screen.hidden = false;
+      ui["stream-stats"].hidden = !diagnosticsEnabled;
+
       showViewerControls();
       ui.screen.scrollIntoView({block:"nearest"});
       ui.screen.play().catch(() => {
@@ -132,7 +137,9 @@ function create(role, cfg, display) {
             const seconds = v.jitterBufferDelay - previous.delay;
             const buffer = samples > 0 && Number.isFinite(seconds) && seconds >= 0
               ? " • " + Math.round(seconds * 1000 / samples) + " ms video buffer" : "";
-            say((v.frameWidth && v.frameHeight ? v.frameWidth + "×" + v.frameHeight + " • " : "") + fps + " FPS decoded" + buffer);
+            const stats=(v.frameWidth && v.frameHeight ? v.frameWidth + "×" + v.frameHeight + " • " : "") + fps + " FPS decoded" + buffer;
+            say(stats);
+            if(diagnosticsEnabled)ui["stream-stats"].textContent=stats+networkStats(report);
           }
           previous = {time: v.timestamp, frames: v.framesDecoded, samples: v.jitterBufferEmittedCount, delay: v.jitterBufferDelay};
         }
@@ -140,6 +147,15 @@ function create(role, cfg, display) {
     });
   }
   return pc;
+}
+function networkStats(report){
+  const transport=[...report.values()].find(s=>s.type==="transport"&&s.selectedCandidatePairId);
+  const pair=transport&&report.get(transport.selectedCandidatePairId);
+  if(!pair)return "";
+  const local=report.get(pair.localCandidateId), remote=report.get(pair.remoteCandidateId);
+  const route=local?.candidateType==="relay"||remote?.candidateType==="relay"?"relay":local&&remote?"direct":"";
+  const rtt=Number.isFinite(pair.currentRoundTripTime)?Math.round(1000*pair.currentRoundTripTime)+" ms network RTT":"";
+  return [route,rtt].filter(Boolean).map(s=>" • "+s).join("");
 }
 function iceComplete(pc) {
   return new Promise((resolve,reject)=>{

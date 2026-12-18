@@ -51,6 +51,8 @@ type event struct {
 	Down   bool    `json:"down"`
 	Button int     `json:"button"`
 	Steps  int     `json:"steps"`
+	DX     int     `json:"dx"`
+	DY     int     `json:"dy"`
 	X      float64 `json:"x"`
 	Y      float64 `json:"y"`
 }
@@ -142,6 +144,18 @@ func (s *session) apply(e event) bool {
 		}
 		ok, _, _ := cursor.Call(uintptr(math.Round(e.X*float64(w-1))), uintptr(math.Round(e.Y*float64(h-1))))
 		return ok != 0
+	case "relative":
+		if e.DX < -768 || e.DX > 768 || e.DY < -768 || e.DY > 768 {
+			return false
+		}
+		if e.DX == 0 && e.DY == 0 {
+			return true
+		}
+		i := rawInput{}
+		binary.LittleEndian.PutUint32(i.Data[0:], uint32(int32(e.DX)))
+		binary.LittleEndian.PutUint32(i.Data[4:], uint32(int32(e.DY)))
+		binary.LittleEndian.PutUint32(i.Data[12:], 0x2001) // MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE
+		return submit(i)
 	case "key":
 		if _, ok := vk(e.Code); !ok {
 			return false
@@ -235,7 +249,7 @@ func main() {
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(map[string]any{"token": secret, "singleMonitor": singleMonitor(), "wheel": true, "extraKeys": true})
+				json.NewEncoder(w).Encode(map[string]any{"token": secret, "singleMonitor": singleMonitor(), "wheel": true, "extraKeys": true, "relativeMouse": true})
 				return
 			}
 			switch r.URL.Path {
